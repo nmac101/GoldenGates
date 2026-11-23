@@ -1,0 +1,82 @@
+# GoldenGates
+
+An [Equicord](https://github.com/Equicord/Equicord) plugin that shows your [Fluxer](https://fluxer.com) DMs, group chats, friends and communities inside Discord. Everything from Fluxer carries a small Fluxer logo: in the DM list, in the friends list and next to message authors.
+
+Desktop only (Discord desktop, Vesktop, Equibop), because Fluxer's API refuses browser requests from discord.com.
+
+## Install
+
+User plugins need Equicord [built from source](https://docs.equicord.org/installing/custom-plugin/).
+
+```sh
+cd Equicord/src/userplugins
+git clone <this repo> goldenGates   # a real folder: a symlink breaks the build's import aliases
+pnpm build
+```
+
+Enable **GoldenGates**, paste your Fluxer user token into its settings and restart Discord. To find the token, open the Fluxer web app, press F12 and copy the `Authorization` header of any request to `/api/v1`.
+
+For a self-hosted instance, set **instance** to its URL. Equicord asks once to allow connections to it, and then Discord needs a full restart.
+
+## What it covers
+
+This list is what the code handles. It has not been run against a live Discord and Fluxer account yet.
+
+- DMs and group chats in the DM list, with your pinned DMs on top: reading, sending, file uploads, editing, deleting, replies, reactions, pins, typing, read state, closing a DM
+- Voice calls in DMs and group chats, and voice channels in communities, with Discord's own call screens: ringing and being rung, accepting and declining, muting and deafening, who is speaking. Calls with encrypted media work (Fluxer's server hands out the key). The microphone and its echo cancellation, noise suppression and gain control follow Discord's voice settings
+- Communities as servers in the server list, in the folders and order you have on Fluxer: channels, threads and forums, roles and permissions, messages, the member list, emoji, unread state
+- Personal Notes, as a link below Friends
+- Group DMs: the "add people" dialog only lists people of the group's platform (for a new group, the platform of the first person picked), with that platform's size limit (50 on Fluxer by default)
+- Fluxer invites: fluxer.gg links get Discord's invite card and open its invite dialog, and invites made for a Fluxer community link to fluxer.gg
+- Fluxer bot install links (fluxer.com/oauth2/authorize?...) open Discord's "add app" dialog, listing the Fluxer communities you can add bots to
+- Forwarding between platforms: neither can point at the other's messages, so a forward to the other platform is sent as a new message, the text quoted under a "Forwarded from" line and the files uploaded again
+- Emoji and stickers across platforms, the way FakeNitro does it: in a Fluxer chat, Discord ones (and other Fluxer communities' ones without Plutonium) go as links to their image; in a Discord chat, Fluxer ones are uploaded as images, since a link would name their Fluxer ID. With FakeNitro on, its settings decide whether, at what size and with which link style
+- Favorite GIFs mirrored between both platforms: adding or removing one on either side does the same on the other, and both list them in the same order (on the first mirroring, Fluxer's come first). Fluxer attachments can't go to Discord; the picker shows them anyway. A favorite sent in a chat of the platform that lacks it is uploaded there as a GIF file, with Discord's upload progress; video favorites are turned into GIFs with the system's `ffmpeg`
+- Friends, friend requests and blocks in the friends list, with their status and custom status
+- Friend requests to Fluxer users: from their profile, or by typing their Fluxer tag (`name#1234`) into Discord's Add Friend box. Accepting, declining and cancelling requests
+- Opening a DM with a Fluxer friend, removing a friend
+- Avatars, group icons, custom emoji, stickers and attachments, loaded from Fluxer's media proxy
+- Your Fluxer account appears as your Discord account, so your own messages are yours
+
+## What doesn't
+
+- Voice messages
+- In calls: camera and screen sharing (yours and other people's), Discord's volume sliders, output device and push-to-talk, and joining a call that was started as peer-to-peer
+- Calls on a self-hosted instance whose voice servers are on another domain than the instance
+- Using a community's stickers outside that community (Discord's client asks for Nitro there)
+- An upload progress bar: a file is sent together with its message
+- In communities: anything Discord has but Fluxer doesn't (events, onboarding, boosts, ...)
+
+## Mixed server list
+
+You can drag Fluxer and Discord servers into the same folders and into any order. That layout can't live in either service's own settings, so the plugin keeps it in a field of its own inside Fluxer's synced preferences (the settings Fluxer's apps share between your devices), with a copy on this machine. Fluxer's API and its official apps keep fields they don't know, and the plugin sends every other field back unchanged. It contains the IDs of your Discord servers and the names of your folders. Discord itself is only ever sent the layout with the Fluxer servers taken out.
+
+The same field records which Discord account your Fluxer account is linked to; the first Discord account that connects claims it. When a different Discord account logs in, the plugin asks whether to move the link before anything from Fluxer appears. Moving it unlinks the previous account (it loses the Fluxer DMs, friends and servers on its next connection or right away if it is running) and resets the layout. Saying no keeps Fluxer out of this Discord account until the next restart.
+
+Fluxer servers are kept in step with Fluxer's own folder list both ways. Rearranging in Discord also updates Fluxer's list (with the Fluxer servers only, so a mixed folder shows its Fluxer servers in the Fluxer app); rearranging in a Fluxer app moves the Fluxer servers here, while Discord servers stay where they are.
+
+## Fluxer IDs never go to Discord
+
+Every ID that arrives from Fluxer (channels, users, messages, attachments, emoji) is recorded before it enters Discord, and remembered across restarts in `fluxerBridgeIds.txt` in Equicord's data folder. Nothing that carries one of them leaves for any host but your Fluxer instance and, during a call, the voice server it names:
+
+| Where | What happens |
+| --- | --- |
+| Every HTTP request of the window (API, images, beacons, page loads) | The main process scans the address, the referrer and the body, and cancels the request. A page reload inside a Fluxer DM is redirected to `/app`. |
+| WebSocket frames (Discord's gateway, voice) | Dropped |
+| Request headers set by Discord | The header is left out |
+| The `Referer` header | The page gets an origin-only referrer policy, so it never names the open DM |
+| Analytics events | Dropped before they are queued |
+
+IDs are found as decimal text, as binary numbers (protobuf varint and fixed 64-bit, which Discord's synced settings use) and as either of those inside base64. The guard runs from the moment Discord starts, also while the plugin is disabled, and it fails closed: if it can't load its ID list, nothing is sent at all.
+
+What it can't see: request bodies that are compressed or encrypted, binary bodies over 256 KB (only scanned as text), code running in web workers, and anything Discord's native modules send themselves. Keep Equicord's NoTrack plugin on, which stops crash reports.
+
+## How it works
+
+`native.ts` talks to Fluxer's HTTP API from the main process and holds the request guard. `bridge.ts` keeps a Fluxer Gateway connection and brings its events into Discord: DMs and friends as actions on Discord's stores, communities as gateway events in Discord's wire format, which Discord's own handlers process. It forwards what Discord's client tells its gateway about a community (the channel on screen, the member list it wants) to Fluxer, and sends any Discord request whose path names a Fluxer ID to Fluxer. `voice.ts` carries the media of a call to Fluxer's voice servers, which run LiveKit, while Discord's client is only told that its call is connected. `convert.ts` holds the object conversion, `scan.ts` finds IDs in outgoing data, and `guard.ts` covers what only the window can see.
+
+```sh
+node --test   # conversion and voice protocol tests, needs Node 24+
+```
+
+The Fluxer logo is © Fluxer Platform AB, CC-BY-SA-4.0.

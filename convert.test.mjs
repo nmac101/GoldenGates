@@ -1,0 +1,290 @@
+// Run with: node --test
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+// The plugin imports its files the way Equicord's bundler wants them: without an extension
+registerHooks({
+    resolve(specifier, context, next) {
+        try {
+            return next(specifier, context);
+        } catch {
+            return next(specifier + ".ts", context);
+        }
+    }
+});
+const { FLUXER_FOLDER_BASE: B, discordError, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, setField, shape, subscription } = await import("./convert.ts");
+const { ids, leaks, leaksJson } = await import("./scan.ts");
+
+const SELF = "100000000000000001";
+const FRIEND = "200000000000000002";
+const DISCORD_CHANNEL = "300000000000000003";
+const ctx = { self: SELF, mine: { id: "900000000000000009", username: "me" }, isDiscord: id => id === DISCORD_CHANNEL };
+
+const varint = n => {
+    const out = [];
+    for (n = BigInt(n); n >= 128n; n >>= 7n) out.push(Number(n & 127n) | 128);
+    return String.fromCharCode(...out, Number(n));
+};
+const fixed64 = n => String.fromCharCode(...Array.from({ length: 8 }, (_, i) => Number(BigInt(n) >> BigInt(8 * i) & 255n)));
+
+test("fix swaps the Fluxer account for the Discord one and records every Fluxer ID", () => {
+    const out = fix({
+        id: "400000000000000004", channel_id: "500000000000000005", nonce: "600000000000000006",
+        content: `hi <@${SELF}> <:wave:700000000000000007> <#${DISCORD_CHANNEL}> 800000000000000008`,
+        author: { id: FRIEND, username: "friend", flags: 64, system: true },
+        mentions: [{ id: SELF, username: "fluxer-me" }],
+        owner_id: SELF
+    }, ctx);
+
+    assert.equal(out.mentions[0], ctx.mine);
+    assert.equal(out.owner_id, ctx.mine.id);
+    assert.equal(fix({ id: "1", channel_id: SELF }, ctx).channel_id, SELF, "a message in Personal Notes stays there");
+    assert.ok(out.content.startsWith(`hi <@${ctx.mine.id}> `));
+    assert.equal(out.author.flags, 0);
+    assert.equal(out.author.system, false);
+    for (const id of [FRIEND, "400000000000000004", "500000000000000005", "700000000000000007"]) assert.ok(ids.has(id), id);
+    // not the Discord account, not what Discord already knows, not Discord's own nonce, not a number someone typed
+    for (const id of [ctx.mine.id, DISCORD_CHANNEL, "600000000000000006", "800000000000000008"]) assert.ok(!ids.has(id), id);
+});
+
+test("leaks finds a Fluxer ID in every encoding Discord uses", () => {
+    ids.add(FRIEND);
+    assert.ok(leaks(`/channels/@me/${FRIEND}`));
+    assert.ok(leaksJson({ location: { channel_id: FRIEND } }));
+    assert.ok(leaks(btoa(JSON.stringify({ location_channel_id: FRIEND }))), "base64 JSON header");
+    assert.ok(leaks("\x08" + varint(FRIEND)), "protobuf varint");
+    assert.ok(leaks("\x09" + fixed64(FRIEND)), "protobuf fixed64");
+    assert.ok(leaksJson({ settings: btoa("\x0a\x0b\x08" + varint(FRIEND) + "\x10\x01") }), "base64 protobuf in JSON");
+    assert.ok(leaks(btoa("\x08" + varint(FRIEND)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")), "base64url");
+
+    assert.ok(leaks("/api/v9/track/" + btoa("\x08" + varint(FRIEND)).replace(/=+$/, "")), "base64 glued to a path");
+
+    assert.ok(!leaks(`/channels/@me/${DISCORD_CHANNEL}`));
+    assert.ok(!leaksJson({ settings: btoa("\x08" + varint(DISCORD_CHANNEL)), token: "abcdefghijklmnopqrstuvwxyz012345" }));
+    assert.ok(!leaks(undefined));
+});
+
+test("shape fills in what Discord expects on messages", () => {
+    const [m] = shape([{ id: "1", author: { id: "2" }, reactions: [{ count: 2, emoji: { name: "👍" } }], referenced_message: { id: "0", author: { id: "2" } } }]);
+    assert.deepEqual(m.mentions, []);
+    assert.deepEqual(m.reactions[0].count_details, { burst: 0, normal: 2 });
+    assert.equal(m.reactions[0].me, false);
+    assert.deepEqual(m.referenced_message.components, []);
+
+    const [withSticker] = shape([{ id: "4", author: { id: "2" }, stickers: [{ id: "6", name: "hi", animated: true }] }]);
+    assert.deepEqual(withSticker.sticker_items, [{ id: "6", name: "hi", format_type: 4 }]);
+
+    const [forward] = shape([{ id: "3", author: { id: "2" }, message_snapshots: [{ content: "hi", timestamp: "2026-01-01T00:00:00Z" }] }]);
+    assert.equal(forward.message_snapshots[0].message.content, "hi");
+    assert.deepEqual(forward.message_snapshots[0].message.attachments, []);
+
+    const pins = shape({ items: [{ message: { id: "1", author: { id: "2" } } }], has_more: false });
+    assert.deepEqual(pins.items[0].message.embeds, []);
+    assert.deepEqual(shape({ token: null }), { token: null });
+    assert.deepEqual(shape({ user: { id: "2" }, user_profile: {}, mutual_guilds: [{ id: "1", nick: null }] }).mutual_guilds, [{ id: "1", nick: null }]);
+});
+
+test("presence turns a custom status into a type 4 activity", () => {
+    const p = presence({ user: { id: FRIEND }, status: "idle", mobile: true, custom_status: { text: "brb" } });
+    assert.deepEqual(p.clientStatus, { mobile: "idle" });
+    assert.equal(p.activities[0].type, 4);
+    assert.equal(p.activities[0].state, "brb");
+    assert.deepEqual(presence({ user: { id: FRIEND } }).clientStatus, {});
+});
+
+test("guild builds the GUILD_CREATE Discord's client expects", () => {
+    const g = guild({
+        id: "1", member_count: 3, joined_at: "2026-01-01T00:00:00Z",
+        properties: { name: "Fluxer HQ", owner_id: "2", icon: null },
+        roles: [{ id: "1", name: "@everyone", color: 0, permissions: "0" }],
+        emojis: [{ id: "5", name: "wave" }],
+        stickers: [{ id: "6", name: "hi", animated: true, tags: ["wave", "hello"] }],
+        channels: [{ id: "7", type: 0, name: "general" }, { id: "8", type: 998, name: "link" }],
+        members: [{ user: { id: "2" }, roles: [] }],
+        threads: [{ id: "9", type: 11, parent_id: "7", name: "a thread" }]
+    });
+    assert.deepEqual(g.threads.map(c => [c.id, c.flags]), [["9", 0]]);
+    assert.equal(g.properties.name, "Fluxer HQ");
+    assert.deepEqual(g.properties.features, []);
+    assert.equal(g.data_mode, "full");
+    assert.deepEqual(g.channels.map(c => c.id), ["7"]);
+    assert.deepEqual(g.roles[0].colors, { primary_color: 0, secondary_color: null, tertiary_color: null });
+    assert.deepEqual([g.stickers[0].guild_id, g.stickers[0].format_type, g.stickers[0].tags], ["1", 4, "wave,hello"]);
+    assert.equal(g.members[0].pending, false);
+});
+
+test("member list IDs and subscriptions follow Discord's rules", () => {
+    assert.equal(memberListId([]), "everyone");
+    assert.equal(memberListId([{ id: "1", allow: "0", deny: "2048" }]), "everyone");
+    // the same overwrites in any order give the same list
+    const a = memberListId([{ id: "5", allow: "1024" }, { id: "3", deny: "1024" }]);
+    assert.equal(a, memberListId([{ id: "3", deny: "1024" }, { id: "5", allow: "1024" }]));
+    assert.match(a, /^\d+$/);
+    assert.deepEqual(subscription({ typing: true, channels: { 7: [[0, 99]] } }), { active: true, typing: true, member_list_channels: { 7: [[0, 99]] } });
+    assert.deepEqual(subscription({ threads: true, thread_member_lists: ["9"] }), { active: true, typing: true, threads: true, thread_member_lists: ["9"] });
+});
+
+test("setField keeps every other field of a protobuf message as it was", () => {
+    // field 20 (bytes), field 3 (varint 300), field 9 (fixed32), field 10 (fixed64), as the head of a real snapshot would have them
+    const original = Uint8Array.from([0xa2, 0x01, 0x03, 1, 2, 3, 0x18, 0xac, 0x02, 0x4d, 1, 2, 3, 4, 0x51, 1, 2, 3, 4, 5, 6, 7, 8]);
+    const value = new TextEncoder().encode(JSON.stringify({ layout: "x".repeat(300) }));
+
+    assert.equal(getField(original, 707070), null);
+    const once = setField(original, 707070, value);
+    assert.deepEqual([...once.subarray(0, original.length)], [...original]);
+    assert.deepEqual([...getField(once, 707070)], [...value]);
+    assert.deepEqual([...getField(once, 20)], [1, 2, 3]);
+
+    // setting it again replaces it instead of adding a second one
+    const twice = setField(once, 707070, Uint8Array.from([7]));
+    assert.equal(twice.length, original.length + 4 + 1 + 1);
+    assert.deepEqual([...getField(twice, 707070)], [7]);
+    assert.deepEqual([...setField(new Uint8Array(), 707070, value).subarray(-value.length)], [...value]);
+    // a damaged message is refused, not half-copied
+    assert.throws(() => getField(Uint8Array.from([0xa2, 0x01, 0x09, 1]), 20));
+    assert.throws(() => setField(Uint8Array.from([0x0b]), 1, value));
+});
+
+test("server list: Fluxer servers follow Fluxer's list, Discord servers stay put", () => {
+    const isFluxer = id => id.startsWith("f");
+    // d = Discord server, f = Fluxer server. A mixed folder (Fluxer's folder 3) and a Discord folder.
+    const layout = [
+        { guildIds: ["d1"] },
+        { guildIds: ["f1"] },
+        { guildIds: ["d2", "f2", "d3", "f3"], folderId: B + 3, folderName: "mix", fluxerFolderId: 3 },
+        { guildIds: ["d4"], folderId: 55, folderName: "discord" },
+        { guildIds: ["f4"] }
+    ];
+    const { folders, layout: withIds } = toFluxerFolders(layout, isFluxer, []);
+    assert.deepEqual(folders.map(f => [f.id, f.guild_ids]), [[-1, ["f1"]], [3, ["f2", "f3"]], [-1, ["f4"]]]);
+    // nothing changes when Fluxer's list says what we just wrote
+    assert.equal(JSON.stringify(mergeFromFluxer(withIds, folders, isFluxer)), JSON.stringify(withIds));
+
+    // In the Fluxer app: f3 moves out of the folder to the top, f4 into the folder, and the folder is renamed
+    const moved = [{ id: -1, guild_ids: ["f3", "f1"] }, { id: 3, name: "renamed", color: 0, guild_ids: ["f4", "f2"] }];
+    const merged = mergeFromFluxer(withIds, moved, isFluxer);
+    // The places Fluxer servers held are filled in Fluxer's new order: f3, f1, then the folder
+    assert.deepEqual(merged.map(e => e.guildIds), [["d1"], ["f3"], ["f1"], ["d4"], ["d2", "f4", "d3", "f2"]]);
+    assert.equal(merged[4].folderName, "renamed");
+
+    // The folder is deleted in the Fluxer app: its Discord servers keep a folder of their own
+    const gone = mergeFromFluxer(withIds, [{ id: -1, guild_ids: ["f1", "f2", "f3", "f4"] }], isFluxer);
+    assert.deepEqual(gone.map(e => e.guildIds), [["d1"], ["f1"], ["d2", "d3"], ["d4"], ["f2"], ["f3"], ["f4"]]);
+
+    // A new community joined in the Fluxer app shows up where Fluxer put it
+    const joined = mergeFromFluxer(withIds, [...folders, { id: -1, guild_ids: ["f5"] }], isFluxer);
+    assert.deepEqual(joined.at(-1).guildIds, ["f5"]);
+});
+
+test("server list: a Discord folder that gets Fluxer servers gets a Fluxer folder ID", () => {
+    const isFluxer = id => id.startsWith("f");
+    const current = [{ id: 4, name: "old", guild_ids: ["f9"] }, { id: -1, guild_ids: ["f1"] }];
+    const { folders, layout } = toFluxerFolders([{ guildIds: ["d1", "f1"], folderId: 3000000000, folderName: "new" }], isFluxer, current);
+    assert.equal(layout[0].fluxerFolderId, 5);
+    assert.ok(folders.every(f => f.id < 2 ** 31 - 1));
+    assert.deepEqual(folders.map(f => [f.id, f.guild_ids]), [[5, ["f1"]], [-1, ["f9"]]], "f9 isn't shown, but isn't dropped either");
+    assert.ok(sameFolders([{ id: -1, color: null, guild_ids: ["a"] }], [{ id: -1, color: 0, guild_ids: ["a"] }, { id: 2, guild_ids: [] }]));
+});
+
+test("favorite GIFs come out of Fluxer's preferences in Discord's shape, and one can be taken out", () => {
+    const enc = new TextEncoder();
+    const v = n => n < 128 ? [n] : [n % 128 | 128, ...v(Math.floor(n / 128))];
+    const msg = (no, bytes) => [...v(no * 8 + 2), ...v(bytes.length), ...bytes];
+    const str = (no, s) => msg(no, [...enc.encode(s)]);
+    const media = (key, src, proxy) => msg(5, [...str(1, key), ...msg(2, [...str(1, src), ...str(2, proxy), 3 * 8, 100, 4 * 8, 50])]);
+    const a = [...str(1, "https://klipy.com/a"), ...media("webm", "https://x/a.webm", "https://proxy/a.webm"), ...media("gif", "https://x/a.gif", "https://proxy/a.gif"), ...str(6, "video/webm")];
+    const b = [...str(1, "https://klipy.com/b"), ...str(2, "https://proxy/b.gif"), 3 * 8, 10, 4 * 8, 20];
+    const settings = [...msg(1, a), ...msg(1, b), 3 * 8, 1];
+    const prefs = Uint8Array.from([0x0a, 2, 9, 9, ...msg(25, settings)]);
+
+    // Fluxer's last entry is its top favorite
+    const gifs = favoriteGifs(prefs, 5);
+    assert.deepEqual(Object.keys(gifs), ["https://klipy.com/b", "https://klipy.com/a"]);
+    assert.deepEqual(gifs["https://klipy.com/a"], { gifSrc: "https://proxy/a.gif", rawSrc: "https://x/a.webm", format: 2, src: "https://proxy/a.webm", width: 100, height: 50, order: 3 });
+    assert.deepEqual(gifs["https://klipy.com/b"], { format: 1, src: "https://proxy/b.gif", width: 10, height: 20, order: 4 });
+
+    const fewer = withoutFavoriteGif(prefs, "https://klipy.com/a");
+    assert.deepEqual(Object.keys(favoriteGifs(fewer)), ["https://klipy.com/b"]);
+    assert.deepEqual([...fewer.subarray(0, 4)], [0x0a, 2, 9, 9], "other preferences untouched");
+    assert.equal(withoutFavoriteGif(prefs, "https://nope"), null);
+    assert.deepEqual(favoriteGifs(new Uint8Array()), {});
+
+    // Rewritten in another order with one GIF from Discord: Fluxer's entry stays as it was, the new one is made
+    const mirrored = setFavoriteGifs(prefs, ["https://d/new", "https://klipy.com/b", "https://klipy.com/a"],
+        { "https://d/new": { format: 2, src: "https://d/new.mp4", width: 7, height: 8, order: 1 } });
+    const back = favoriteGifs(mirrored);
+    assert.deepEqual(Object.keys(back), ["https://d/new", "https://klipy.com/b", "https://klipy.com/a"]);
+    assert.deepEqual(back["https://d/new"], { format: 2, src: "https://d/new.mp4", width: 7, height: 8, order: -1 });
+    assert.deepEqual(back["https://klipy.com/a"], gifs["https://klipy.com/a"] && { ...gifs["https://klipy.com/a"], order: -3 });
+    // ... stored the way Fluxer keeps it: the top GIF last
+    const stored = new TextDecoder("latin1").decode(mirrored);
+    assert.ok(stored.indexOf("https://klipy.com/a") < stored.indexOf("https://klipy.com/b") && stored.indexOf("https://klipy.com/b") < stored.indexOf("https://d/new"));
+    assert.deepEqual([...mirrored.subarray(0, 4)], [0x0a, 2, 9, 9]);
+});
+
+test("mirroring favorite GIFs keeps both platforms the same", () => {
+    const none = () => false;
+    // first time: everything, Fluxer's first
+    assert.deepEqual(mirrorGifs(["d1", "both"], ["f1", "both"], undefined, none), ["f1", "both", "d1"]);
+    const last = ["f1", "both", "d1"];
+    // nothing changed
+    assert.deepEqual(mirrorGifs(["both", "d1", "f1"], ["f1", "both", "d1"], last, none), last);
+    // removed on Fluxer: gone from both. Added on Fluxer: on top
+    assert.deepEqual(mirrorGifs(["f1", "both", "d1"], ["new", "f1", "both"], last, none), ["new", "f1", "both"]);
+    // missing on Discord (it didn't save, or another Discord client removed it): put back, never removed from Fluxer
+    assert.deepEqual(mirrorGifs(["both"], ["f1", "both", "d1"], last, none), ["f1", "both", "d1"]);
+    // a GIF that can't go to Discord stays as long as Fluxer has it
+    assert.deepEqual(mirrorGifs(["both"], ["att", "both"], ["att", "both"], url => url === "att"), ["att", "both"]);
+    assert.deepEqual(mirrorGifs(["both"], ["both"], ["att", "both"], url => url === "att"), ["both"]);
+});
+
+test("emoji are found in text as tokens and as FakeNitro links", () => {
+    const id = "123456789012345678", id2 = "223456789012345678", id3 = "323456789012345678";
+    const text = `hi <a:wave:${id}> [smile](https://cdn.discordapp.com/emojis/${id2}.webp?size=48&name=smile) and https://fluxerusercontent.com/emojis/${id3}.gif?size=48 (x)`;
+    const found = findEmojis(text);
+    assert.deepEqual(found.map(e => [e.id, e.name, e.animated]), [[id, "wave", true], [id2, "smile", false], [id3, "emoji", true]]);
+    assert.equal(replaceEmojis(text, e => `{${e.name}}`), "hi {wave} {smile} and {emoji} (x)");
+    assert.deepEqual(findEmojis("<:no:123>"), []);
+});
+
+test("Fluxer errors are given Discord's shape", () => {
+    const e = discordError({ code: "INVALID_FORM_BODY", message: "Invalid form body.", errors: [{ path: "max_age", message: "Bad", code: "INVALID_FORMAT" }, { path: "embeds.0.title", message: "Long", code: "TOO_LONG" }] });
+    assert.equal(e.code, 50035);
+    assert.deepEqual(e.errors.max_age._errors, [{ code: "INVALID_FORMAT", message: "Bad" }]);
+    assert.deepEqual(e.errors.embeds["0"].title._errors[0].code, "TOO_LONG");
+    assert.deepEqual(discordError({ code: "MISSING_PERMISSIONS", message: "x" }), { message: "x", code: 50013, fluxer_code: "MISSING_PERMISSIONS" });
+    assert.equal(discordError(null), null);
+});
+
+const { decryptFrame, encode, encryptFrame, frameKey, voiceUrl } = await import("./voice.ts");
+
+test("encode writes protobuf that the reader reads back", () => {
+    // LiveKit's SignalRequest with a trickle: { candidateInit: "c", target: SUBSCRIBER }
+    assert.deepEqual([...encode([[3, [[1, "c"], [2, 1]]]])], [0x1a, 5, 0x0a, 1, 0x63, 0x10, 1]);
+    // defaults are left out, but an empty message that says which request it is stays
+    assert.deepEqual([...encode([[8, []], [2, 0], [3, false], [4, ""], [5, undefined]])], [0x42, 0]);
+    const message = encode([[1, "a"], [1, "b"], [14, 1763840000000], [6, true]]);
+    assert.deepEqual(getFields(message, 1).map(b => new TextDecoder().decode(b)), ["a", "b"]);
+    assert.equal(getVarint(message, 14), 1763840000000);
+    assert.equal(getVarint(message, 6), 1);
+    assert.equal(voiceUrl("wss://voice.example/", "t").href, "wss://voice.example/rtc?access_token=t&auto_subscribe=0&sdk=js&version=2.22.3&protocol=15");
+});
+
+test("an audio frame is encrypted the way LiveKit's apps expect and decrypted again", async () => {
+    const key = await frameKey("room key");
+    const frame = Uint8Array.from([0x78, 1, 2, 3, 4, 5]);
+    const sealed = new Uint8Array(await encryptFrame(key, frame.buffer, 0xdeadbeef, 960, 7));
+    // header byte, ciphertext with its 16-byte tag, IV (ssrc, timestamp, timestamp - count), IV length, key index
+    assert.equal(sealed.length, 1 + 5 + 16 + 12 + 2);
+    assert.equal(sealed[0], 0x78);
+    assert.deepEqual([...sealed.subarray(-14)], [0xde, 0xad, 0xbe, 0xef, 0, 0, 3, 0xc0, 0, 0, 3, 0xb9, 12, 0]);
+    assert.deepEqual(new Uint8Array(await decryptFrame(key, sealed.buffer, new Uint8Array())), frame);
+
+    assert.equal(await decryptFrame(await frameKey("another key"), sealed.buffer, new Uint8Array()), null);
+    sealed[0] ^= 1; // the header is authenticated
+    assert.equal(await decryptFrame(key, sealed.buffer, new Uint8Array()), null);
+    assert.equal(await decryptFrame(key, frame.buffer, new Uint8Array()), null, "not encrypted");
+    // the server's own silence: passed on without its marker
+    assert.deepEqual(new Uint8Array(await decryptFrame(key, Uint8Array.from([0xf8, 0xff, 0xfe, 9, 9]).buffer, Uint8Array.from([9, 9]))), Uint8Array.from([0xf8, 0xff, 0xfe]));
+});

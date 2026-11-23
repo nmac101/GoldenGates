@@ -1,0 +1,540 @@
+/*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// Fluxer object -> Discord object. No Discord imports, so `node --test` can run it.
+
+import { ids } from "./scan";
+
+export interface Context {
+    /** The Fluxer account's ID */
+    self: string;
+    /** The Discord account, as a raw user object */
+    mine: { id: string; };
+    /** Whether Discord itself already knows this ID. Keeps a Fluxer contact from getting a real Discord ID treated as Fluxer's. */
+    isDiscord(id: string): boolean;
+}
+
+// IDs written in message text: <@id>, <@&id>, <#id>, <:name:id>
+const MARKUP = /<(?:@[!&]?|#|a?:\w+:)(\d{15,})>/g;
+
+/**
+ * Fluxer payload -> Discord payload: swaps the Fluxer account for the Discord one, and records every ID
+ * (`id`, `ids`, `*_id`, `*_ids` and message markup) so that none of them is ever sent to Discord.
+ */
+export function fix(v: any, ctx: Context, key = ""): any {
+    const record = (id: string) => {
+        if (!ids.has(id) && id !== ctx.mine.id && !ctx.isDiscord(id)) ids.add(id);
+    };
+
+    if (typeof v === "string") {
+        // Not as a channel: the Personal Notes channel has the account's own ID
+        if (v === ctx.self && key !== "channel_id") return ctx.mine.id;
+        if (/^(id|ids|.+_ids?)$/.test(key) && /^\d{15,}$/.test(v)) record(v);
+        if (key !== "content") return v;
+        for (const [, id] of v.matchAll(MARKUP)) record(id);
+        return v.replaceAll(`<@${ctx.self}>`, `<@${ctx.mine.id}>`);
+    }
+    if (Array.isArray(v)) return v.map(x => fix(x, ctx, key));
+    if (!v || typeof v !== "object") return v;
+    if (v.id === ctx.self && "username" in v) return ctx.mine;
+
+    const out: any = {};
+    for (const k in v) out[k] = fix(v[k], ctx, k);
+    if (typeof out.username === "string") {
+        // Fluxer's flag bits mean other things than Discord's (its SPAMMER bit is Discord's HypeSquad Bravery)
+        out.flags = out.public_flags = 0;
+        // Discord draws a system account with its own avatar and calls its DM an "Official Discord Message"
+        out.system = false;
+    }
+    return out;
+}
+
+const reaction = (r: any) => ({
+    me_burst: false, burst_colors: [], burst_count: 0, count_details: { burst: 0, normal: r.count ?? 0 }, ...r, me: !!r.me
+});
+
+export const message = (m: any): any => m && {
+    components: [], mentions: [], mention_roles: [], attachments: [], embeds: [], ...m,
+    ...(m.reactions && { reactions: m.reactions.map(reaction) }),
+    // Discord's sticker formats: 1 PNG, 4 GIF
+    ...(m.stickers && { sticker_items: m.stickers.map((s: any) => ({ id: s.id, name: s.name, format_type: s.animated ? 4 : 1 })) }),
+    ...(m.referenced_message && { referenced_message: message(m.referenced_message) }),
+    // A forwarded message. Fluxer puts its fields on the snapshot itself, Discord under `message`, and Discord's
+    // client throws on a snapshot without one.
+    ...(m.message_snapshots && { message_snapshots: m.message_snapshots.map((s: any) => ({ message: message({ type: 0, ...(s.message ?? s) }) })) })
+};
+
+/** Gives an already fixed REST response body the fields Discord expects. */
+export const shape = (b: any): any =>
+    Array.isArray(b) ? b.map(shape)
+        : Array.isArray(b?.items) ? { ...b, items: b.items.map((i: any) => ({ ...i, message: message(i.message) })) }
+            : b?.author ? message(b)
+                // shortcut: profiles show the bio only; map badges and the banner if they are missed
+                : b?.user_profile ? { ...b, badges: [], mutual_guilds: b.mutual_guilds ?? [], connected_accounts: b.connected_accounts ?? [], user: { ...b.user, bio: b.user_profile.bio } }
+                    : b;
+
+/** A presence the way Discord's gateway sends it. Fluxer's custom status object becomes a type 4 activity. */
+export function rawPresence(p: any) {
+    const status = p.status ?? "offline";
+    const cs = p.custom_status;
+    const { custom_status, mobile, ...rest } = p;
+    return {
+        ...rest,
+        status,
+        client_status: status === "offline" ? {} : { [mobile ? "mobile" : "desktop"]: status },
+        activities: cs?.text || cs?.emoji_id || cs?.emoji_name ? [{
+            // Discord hides an activity that isn't marked as classified
+            type: 4, name: "Custom Status", id: "custom", created_at: Date.now(), state: cs.text ?? undefined, content_classification: { loaded: true, data: null },
+            ...((cs.emoji_id || cs.emoji_name) && { emoji: { id: cs.emoji_id ?? null, name: cs.emoji_name ?? null, animated: !!cs.emoji_animated } })
+        }] : [],
+        // Discord picks a user's newest presence by this
+        processed_at_timestamp: Date.now()
+    };
+}
+
+/** The same presence in the shape of Discord's PRESENCE_UPDATES action. */
+export function presence(p: any) {
+    const raw = rawPresence(p);
+    return {
+        user: raw.user, status: raw.status, clientStatus: raw.client_status, activities: raw.activities,
+        hiddenActivities: [], processedAtTimestamp: raw.processed_at_timestamp
+    };
+}
+
+// ---- Communities (Discord: guilds) ----
+
+const GUILD_DEFAULTS = {
+    description: null, discovery_splash: null, application_id: null, region: "deprecated", preferred_locale: "en-US",
+    features: [], premium_tier: 0, premium_subscription_count: 0, premium_progress_bar_enabled: false,
+    public_updates_channel_id: null, safety_alerts_channel_id: null, max_members: 500000,
+    max_video_channel_users: 25, max_stage_video_channel_users: 50, hub_type: null, home_header: null,
+    incidents_data: null, latest_onboarding_question_id: null
+};
+
+// 998 is a link channel and 999 the personal notes channel; Discord has neither
+const isShown = (c: any) => c.type !== 998 && c.type !== 999;
+
+export const role = (r: any) => ({
+    managed: false, flags: 0, tags: {}, colors: { primary_color: r.color ?? 0, secondary_color: null, tertiary_color: null }, ...r
+});
+export const emoji = (e: any) => ({ roles: [], require_colons: true, managed: false, available: true, ...e });
+// Without a guild_id Discord grays a sticker out as unsendable. format_type: 1 PNG, 4 GIF
+export const sticker = (s: any, guildId: string) => ({
+    type: 2, available: true, format_type: s.animated ? 4 : 1, guild_id: guildId, ...s,
+    // Fluxer lists a sticker's tags, Discord wants them in one comma-separated string
+    tags: Array.isArray(s.tags) ? s.tags.join(",") : s.tags ?? ""
+});
+export const member = (m: any) => m && { flags: 0, pending: false, ...m };
+export const guildChannel = (c: any) => isShown(c) ? { flags: 0, ...c } : null;
+
+/** The properties of a guild, without its lists. Also what Discord's GUILD_UPDATE carries. */
+export function guildProperties(g: any) {
+    const { roles, channels, emojis, stickers, members, threads, presences, voice_states, properties, ...rest } = g;
+    return { ...GUILD_DEFAULTS, ...(properties ?? rest), id: g.id };
+}
+
+/** A Fluxer guild (from READY, GUILD_CREATE or GUILD_SYNC) as the GUILD_CREATE that Discord's client expects. */
+export function guild(g: any) {
+    const memberCount = g.member_count ?? g.properties?.member_count ?? 0;
+    return {
+        id: g.id,
+        properties: guildProperties(g),
+        roles: (g.roles ?? []).map(role),
+        emojis: (g.emojis ?? []).map(emoji),
+        stickers: (g.stickers ?? []).map((s: any) => sticker(s, g.id)),
+        channels: (g.channels ?? []).filter(isShown).map(guildChannel),
+        // Only the threads the account joined; the others come with THREAD_LIST_SYNC once the server is on screen
+        threads: (g.threads ?? []).map((t: any) => ({ flags: 0, ...t })),
+        voice_states: g.voice_states ?? [],
+        members: (g.members ?? []).map(member),
+        presences: (g.presences ?? []).map(rawPresence),
+        member_count: memberCount,
+        joined_at: g.joined_at,
+        large: memberCount > 250,
+        lazy: true,
+        unavailable: false,
+        guild_scheduled_events: [], stage_instances: [], embedded_activities: [], activity_instances: [],
+        application_command_counts: {}, data_mode: "full", version: "1", guild_hashes: {}
+    };
+}
+
+// MurmurHash3 (x86, 32 bit) over the low byte of each character, as murmurhash-js does it
+export function murmur3(key: string) {
+    let h = 0;
+    const tail = key.length & ~3;
+    const mix = (k: number) => {
+        k = Math.imul(k, 0xcc9e2d51);
+        k = (k << 15) | (k >>> 17);
+        return Math.imul(k, 0x1b873593);
+    };
+    for (let i = 0; i < tail; i += 4) {
+        h ^= mix((key.charCodeAt(i) & 255) | ((key.charCodeAt(i + 1) & 255) << 8) | ((key.charCodeAt(i + 2) & 255) << 16) | ((key.charCodeAt(i + 3) & 255) << 24));
+        h = (h << 13) | (h >>> 19);
+        h = (Math.imul(h, 5) + 0xe6546b64) | 0;
+    }
+    let k = 0;
+    for (let i = key.length - 1; i >= tail; i--) k = (k << 8) | (key.charCodeAt(i) & 255);
+    if (key.length & 3) h ^= mix(k);
+    h ^= key.length;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return h >>> 0;
+}
+
+const VIEW_CHANNEL = 1n << 10n;
+
+/**
+ * Discord's client matches a member list update by an ID it derives from the channel's VIEW_CHANNEL overwrites
+ * ("everyone" when there are none). Fluxer sends the channel ID instead.
+ */
+export function memberListId(overwrites: { id: string; allow?: string; deny?: string; }[] = []) {
+    const perms: string[] = [];
+    for (const { id, allow, deny } of overwrites) {
+        if (BigInt(allow ?? 0) & VIEW_CHANNEL) perms.push(`allow:${id}`);
+        else if (BigInt(deny ?? 0) & VIEW_CHANNEL) perms.push(`deny:${id}`);
+    }
+    return perms.length ? String(murmur3(perms.sort().join(","))) : "everyone";
+}
+
+/** Discord's guild subscription -> Fluxer's Lazy Request entry. `active` is what makes Fluxer send the guild's messages. */
+export const subscription = (s: any) => ({
+    active: true,
+    typing: s?.typing !== false,
+    ...(s?.channels && { member_list_channels: s.channels }),
+    ...(Array.isArray(s?.members) && { members: s.members.slice(0, 1000) }),
+    ...(s?.threads != null && { threads: !!s.threads }),
+    ...(Array.isArray(s?.thread_member_lists) && { thread_member_lists: s.thread_member_lists.slice(0, 10) })
+});
+
+// ---- Protobuf wire format ----
+// Just enough to keep one field of our own in Fluxer's synced preferences, without touching the others.
+
+export const varint = (n: number) => {
+    const out: number[] = [];
+    for (; n > 127; n = Math.floor(n / 128)) out.push(n % 128 | 128);
+    return [...out, n];
+};
+
+/** The top-level fields of a message: their number, where they start and end, and where their payload starts. */
+function fieldsOf(bytes: Uint8Array) {
+    const out: { no: number; start: number; payload: number; end: number; }[] = [];
+    let i = 0;
+    const read = () => {
+        let n = 0, scale = 1, b: number;
+        do {
+            if (i >= bytes.length) throw new Error("Truncated protobuf message");
+            b = bytes[i++];
+            n += (b & 127) * scale;
+            scale *= 128;
+        } while (b & 128);
+        return n;
+    };
+    while (i < bytes.length) {
+        const start = i;
+        const key = read();
+        const type = key % 8;
+        let payload = i;
+        if (type === 0) read();
+        else if (type === 1) i += 8;
+        else if (type === 5) i += 4;
+        else if (type === 2) {
+            const length = read();
+            payload = i;
+            i += length;
+        } else throw new Error(`Unsupported protobuf wire type ${type}`);
+        if (i > bytes.length) throw new Error("Truncated protobuf message");
+        out.push({ no: Math.floor(key / 8), start, payload, end: i });
+    }
+    return out;
+}
+
+/** Every length-delimited field of a message with that number, in order. */
+export const getFields = (bytes: Uint8Array, no: number) =>
+    fieldsOf(bytes).filter(x => x.no === no).map(x => bytes.subarray(x.payload, x.end));
+
+/** A varint field's value, or 0. */
+export function getVarint(bytes: Uint8Array, no: number) {
+    const f = fieldsOf(bytes).findLast(x => x.no === no);
+    if (!f) return 0;
+    let n = 0, scale = 1;
+    for (let i = f.payload; i < f.end; i++, scale *= 128) n += (bytes[i] & 127) * scale;
+    return n;
+}
+
+/** The bytes of a length-delimited field, or null when the message has none with that number. */
+export function getField(bytes: Uint8Array, no: number) {
+    const f = fieldsOf(bytes).findLast(x => x.no === no);
+    return f ? bytes.subarray(f.payload, f.end) : null;
+}
+
+/** The message with that field set to `value`, and every other field byte for byte as it was. */
+export function setField(bytes: Uint8Array, no: number, value: Uint8Array) {
+    const kept = fieldsOf(bytes).filter(f => f.no !== no).flatMap(f => [...bytes.subarray(f.start, f.end)]);
+    return Uint8Array.from([...kept, ...varint(no * 8 + 2), ...varint(value.length), ...value]);
+}
+
+// ---- Server list ----
+// The mixed layout is a list of Discord folder entries. Fluxer keeps its own list of folders for its servers. Fluxer
+// servers follow Fluxer's list (their order, and which folder they are in); Discord servers stay where they are.
+
+export interface LayoutEntry {
+    guildIds: string[];
+    folderId?: number;
+    folderName?: string;
+    folderColor?: number;
+    /** The folder's ID on Fluxer, once it holds Fluxer servers */
+    fluxerFolderId?: number;
+}
+export interface FluxerFolder { id: number; name?: string | null; color?: number | null; flags?: number; icon?: string; guild_ids: string[]; }
+
+/** A Fluxer folder's ID in Discord's list: far above Fluxer's IDs, which have to stay below 2^31 - 1 */
+export const FLUXER_FOLDER_BASE = 9e12;
+const fluxerIdOf = (e: LayoutEntry) => e.fluxerFolderId ?? (e.folderId != null && e.folderId >= FLUXER_FOLDER_BASE ? e.folderId - FLUXER_FOLDER_BASE : undefined);
+
+/** Fluxer's folders as Discord entries. The folder with the ID -1 holds the servers in no folder. */
+export const entriesOf = (list: FluxerFolder[]): LayoutEntry[] => list.flatMap(f => f.id === -1
+    ? f.guild_ids.map(id => ({ guildIds: [id] }))
+    // 0 is the color Fluxer stores for none
+    : [{ guildIds: f.guild_ids, folderId: FLUXER_FOLDER_BASE + f.id, fluxerFolderId: f.id, folderName: f.name ?? undefined, folderColor: f.color || undefined }]);
+
+/** Puts `items` into the places of `seq` that `isSlot` picks, in order. Leftover items go after the last place. */
+function fillSlots<T>(seq: T[], isSlot: (x: T) => boolean, items: T[]) {
+    const out: T[] = [];
+    let next = 0, after = -1;
+    for (const x of seq) {
+        if (!isSlot(x)) out.push(x);
+        else {
+            if (next < items.length) out.push(items[next++]);
+            after = out.length;
+        }
+    }
+    out.splice(after < 0 ? out.length : after, 0, ...items.slice(next));
+    return out;
+}
+
+/** The layout after Fluxer's list changed (in another Fluxer app). */
+export function mergeFromFluxer(layout: LayoutEntry[], fluxer: FluxerFolder[], isFluxer: (id: string) => boolean): LayoutEntry[] {
+    const incoming = entriesOf(fluxer);
+    const fluxerFolders = new Set(incoming.map(fluxerIdOf).filter(id => id != null));
+    const isSlot = (e: LayoutEntry) => e.folderId == null ? isFluxer(e.guildIds[0]) : fluxerFolders.has(fluxerIdOf(e)!);
+
+    const items = incoming.map(item => {
+        if (item.folderId == null) return item;
+        const old = layout.find(e => e.folderId != null && fluxerIdOf(e) === item.fluxerFolderId);
+        // A folder that also holds Discord servers keeps them in their places
+        return old ? { ...old, folderName: item.folderName, folderColor: item.folderColor, fluxerFolderId: item.fluxerFolderId, guildIds: fillSlots(old.guildIds, isFluxer, item.guildIds) } : item;
+    });
+    return fillSlots(layout, isSlot, items)
+        // A Fluxer server is only where Fluxer's list puts it
+        .map(e => isSlot(e) || items.includes(e) ? e : { ...e, guildIds: e.guildIds.filter(id => !isFluxer(id)) })
+        .filter(e => e.guildIds.length);
+}
+
+/**
+ * Fluxer's list for a layout, and the layout with the Fluxer IDs it gave new folders. `current` is Fluxer's list as
+ * it is: servers Discord doesn't show (unavailable ones) are kept, since Fluxer forgets what it is not sent.
+ */
+export function toFluxerFolders(layout: LayoutEntry[], isFluxer: (id: string) => boolean, current: FluxerFolder[]) {
+    let next = Math.max(0, ...current.map(f => f.id), ...layout.map(e => fluxerIdOf(e) ?? 0)) + 1;
+    const out: FluxerFolder[] = [];
+    const placed = new Set<string>();
+    const updated = layout.map(e => {
+        const servers = e.guildIds.filter(isFluxer);
+        servers.forEach(id => placed.add(id));
+        if (!servers.length) return e;
+        if (e.folderId == null) {
+            const last = out.at(-1);
+            if (last?.id === -1) last.guild_ids.push(...servers);
+            else out.push({ id: -1, guild_ids: servers });
+            return e;
+        }
+        const id = fluxerIdOf(e) ?? next++;
+        const known = current.find(f => f.id === id);
+        out.push({ id, name: e.folderName ?? null, color: e.folderColor ?? null, flags: known?.flags ?? 0, icon: known?.icon ?? "folder", guild_ids: servers });
+        return { ...e, fluxerFolderId: id };
+    });
+    const unseen = current.flatMap(f => f.guild_ids).filter(id => !placed.has(id));
+    if (unseen.length) out.push({ id: -1, guild_ids: unseen });
+    return { folders: out, layout: updated };
+}
+
+/** Whether two Fluxer lists are the same layout */
+export const sameFolders = (a: FluxerFolder[], b: FluxerFolder[]) => {
+    const key = (l: FluxerFolder[]) => JSON.stringify(l.filter(f => f.guild_ids.length).map(f => [f.id, f.name ?? null, f.color || 0, f.guild_ids]));
+    return key(a) === key(b);
+};
+
+// ---- Favorite GIFs ----
+// Fluxer: SyncedPreferences.favorite_gifs (25) = { repeated entry (1) { url 1, proxy_url 2, width 3, height 4,
+// map<string, { src 1, proxy_src 2, width 3, height 4 }> media 5, content_type 6 }, ... }, newest first.
+
+export const FAVORITE_GIFS_FIELD = 25;
+const text = (b: Uint8Array | undefined) => b ? new TextDecoder().decode(b) : "";
+const VIDEO = /\.(mp4|webm)(\?|$)/i;
+const FORMATS = ["webm", "mp4", "tinywebm", "tinymp4", "webp", "gif", "mediumgif", "tinywebp", "tinygif"];
+
+/** A favorite GIF the way Discord's favorite GIF map holds it */
+export interface FavoriteGif { format: number; src: string; width: number; height: number; order: number; gifSrc?: string; rawSrc?: string; }
+
+/**
+ * Fluxer's favorite GIFs as entries of Discord's favorite GIF map, keyed by URL, top first, ordered below `below`.
+ * Fluxer adds a favorite at the end of its list and shows the list from the end, so its last entry is the top.
+ */
+export function favoriteGifs(prefs: Uint8Array, below = 0) {
+    const settings = getField(prefs, FAVORITE_GIFS_FIELD);
+    const entries = settings ? getFields(settings, 1).reverse() : [];
+    const out: Record<string, FavoriteGif> = {};
+    entries.forEach((e, i) => {
+        const url = text(getField(e, 1) ?? undefined);
+        if (!url) return;
+        const media = new Map(getFields(e, 5).map(kv => [text(getField(kv, 1) ?? undefined), getField(kv, 2)]));
+        const best = FORMATS.map(f => media.get(f)).find(Boolean) ?? null;
+        // Fluxer's media proxy first, so that Discord never fetches from the GIF provider itself
+        const src = best ? text(getField(best, 2) ?? undefined) || text(getField(best, 1) ?? undefined) : "";
+        const finalSrc = src || text(getField(e, 2) ?? undefined) || url;
+        // The address at the GIF provider itself, which Discord can show without Fluxer
+        const rawSrc = best ? text(getField(best, 1) ?? undefined) : "";
+        const video = text(getField(e, 6) ?? undefined).startsWith("video/") || VIDEO.test(finalSrc);
+        // The GIF provider's own GIF of a video favorite, which saves converting it
+        const gif = media.get("gif") ?? media.get("mediumgif");
+        const gifSrc = video && gif ? text(getField(gif, 2) ?? undefined) || text(getField(gif, 1) ?? undefined) : "";
+        out[url] = {
+            ...(gifSrc && { gifSrc }),
+            ...(rawSrc && rawSrc !== finalSrc && { rawSrc }),
+            format: video ? 2 : 1, src: finalSrc,
+            width: (best && getVarint(best, 3)) || getVarint(e, 3), height: (best && getVarint(best, 4)) || getVarint(e, 4),
+            order: below - 1 - i
+        };
+    });
+    return out;
+}
+
+/** Fluxer's synced preferences without the favorite GIF with that URL, every other byte unchanged. */
+export function withoutFavoriteGif(prefs: Uint8Array, url: string) {
+    const settings = getField(prefs, FAVORITE_GIFS_FIELD);
+    if (!settings) return null;
+    const kept = fieldsOf(settings).filter(f => f.no !== 1 || text(getField(settings.subarray(f.payload, f.end), 1) ?? undefined) !== url);
+    if (kept.length === fieldsOf(settings).length) return null;
+    return setField(prefs, FAVORITE_GIFS_FIELD, Uint8Array.from(kept.flatMap(f => [...settings.subarray(f.start, f.end)])));
+}
+
+/**
+ * Fluxer's preferences with the favorite GIFs set to `urls`, top first (stored top last, as Fluxer keeps them). A URL
+ * Fluxer has keeps its entry byte for byte; one it lacks is made from Discord's favorite (`discord`). The other
+ * favorite GIF settings stay as they were.
+ */
+export function setFavoriteGifs(prefs: Uint8Array, urls: string[], discord: Record<string, FavoriteGif | undefined>) {
+    const settings = getField(prefs, FAVORITE_GIFS_FIELD) ?? new Uint8Array();
+    const known = new Map(fieldsOf(settings).filter(f => f.no === 1).map(f => {
+        const entry = settings.subarray(f.payload, f.end);
+        return [text(getField(entry, 1) ?? undefined), [...settings.subarray(f.start, f.end)]] as const;
+    }));
+    const enc = new TextEncoder();
+    const bytesField = (no: number, value: Uint8Array | number[]) => [...varint(no * 8 + 2), ...varint(value.length), ...value];
+    const entries = [...urls].reverse().flatMap(url => {
+        if (known.has(url)) return known.get(url)!;
+        const g = discord[url];
+        if (!g) return [];
+        const type = g.format === 2 ? (/\.mp4(\?|$)/i.test(g.src) ? "video/mp4" : "video/webm") : "image/gif";
+        return bytesField(1, [
+            ...bytesField(1, enc.encode(url)), ...bytesField(2, enc.encode(g.src)),
+            ...varint(3 * 8), ...varint(g.width || 0), ...varint(4 * 8), ...varint(g.height || 0),
+            ...bytesField(6, enc.encode(type))
+        ]);
+    });
+    const others = fieldsOf(settings).filter(f => f.no !== 1).flatMap(f => [...settings.subarray(f.start, f.end)]);
+    return setField(prefs, FAVORITE_GIFS_FIELD, Uint8Array.from([...entries, ...others]));
+}
+
+/**
+ * The favorite GIFs both platforms should have, top first. `discord` and `fluxer` are each platform's list, top first;
+ * `last` is Fluxer's list as of the previous mirroring, which tells a GIF removed on Fluxer from one added on Discord.
+ * Without one (the first mirroring) every GIF of both is kept, Fluxer's first. `fluxerOnly` GIFs can't go to Discord.
+ *
+ * A GIF missing on Discord is never taken as removed there: Discord saves its list on its own schedule and may not
+ * have saved it yet. Removing a favorite in Discord's picker removes it on Fluxer directly.
+ */
+export function mirrorGifs(discord: string[], fluxer: string[], last: string[] | undefined, fluxerOnly: (url: string) => boolean) {
+    const inFluxer = new Set(fluxer), before = new Set(last ?? []);
+    // On Discord only: added there, unless Fluxer had it at the previous mirroring and so it was removed on Fluxer
+    const keep = (url: string) => inFluxer.has(url) || !fluxerOnly(url) && !before.has(url);
+    const added = [...fluxer, ...discord].filter(url => !before.has(url));
+    const kept = (last ?? []).filter(url => inFluxer.has(url) || discord.includes(url));
+    return [...new Set([...added, ...kept])].filter(keep);
+}
+
+// ---- Emoji in message text ----
+
+export interface EmojiRef { id: string; name: string; animated: boolean; start: number; end: number; }
+
+// <:name:id>, and a link to an emoji image as FakeNitro writes one, plain or masked ([name](url))
+const EMOJI_TEXT = /<(a?):(\w+):(\d{15,})>|(?:\[([^\]\n]*)\]\()?(https?:\/\/[^\s()<>]+?\/emojis\/(\d{15,})\.(webp|gif|png)(?:\?[^\s()<>]*)?)(\))?/g;
+
+/** The custom emoji in a message's text, in order */
+export function findEmojis(content: string): EmojiRef[] {
+    const out: EmojiRef[] = [];
+    for (const m of content.matchAll(EMOJI_TEXT)) {
+        let start = m.index!, text = m[0];
+        if (m[3]) {
+            out.push({ id: m[3], name: m[2], animated: m[1] === "a", start, end: start + text.length });
+            continue;
+        }
+        // "[x](url" without its ")" is a bracket followed by a plain link
+        if (m[4] != null && !m[8]) {
+            const skip = text.indexOf(m[5]);
+            start += skip;
+            text = text.slice(skip);
+        }
+        const url = URL.parse(m[5]);
+        const name = url?.searchParams.get("name") || (m[8] ? m[4] : "") || "emoji";
+        out.push({ id: m[6], name: name.replace(/\W+/g, "_") || "emoji", animated: m[7] === "gif" || url?.searchParams.get("animated") === "true", start, end: start + text.length });
+    }
+    return out;
+}
+
+/** The text with each emoji replaced by what `replace` gives for it */
+export function replaceEmojis(content: string, replace: (e: EmojiRef) => string) {
+    let out = "", at = 0;
+    for (const e of findEmojis(content)) {
+        out += content.slice(at, e.start) + replace(e);
+        at = e.end;
+    }
+    return out + content.slice(at);
+}
+
+// ---- Errors ----
+
+// Fluxer error codes Discord's client reacts to, as Discord's numbers. Others become 0 (a generic error).
+const ERROR_CODES: Record<string, number> = {
+    UNKNOWN_CHANNEL: 10003, UNKNOWN_GUILD: 10004, UNKNOWN_INVITE: 10006, UNKNOWN_MEMBER: 10007, UNKNOWN_MESSAGE: 10008,
+    UNKNOWN_ROLE: 10011, UNKNOWN_USER: 10013, UNKNOWN_EMOJI: 10014, UNKNOWN_STICKER: 10060, MAX_GUILDS: 30001,
+    MAX_FRIENDS: 30002, MAX_INVITES: 30016, FILE_SIZE_TOO_LARGE: 40005, MISSING_ACCESS: 50001, ACCESS_DENIED: 50001,
+    CANNOT_SEND_EMPTY_MESSAGE: 50006, CANNOT_SEND_MESSAGES_TO_USER: 50007, MISSING_PERMISSIONS: 50013,
+    INVALID_FORM_BODY: 50035, VALIDATION_ERROR: 50035, NOT_FRIENDS_WITH_USER: 80004
+};
+
+/**
+ * A Fluxer error body in Discord's form. Fluxer lists field errors ([{path: "a.b", code, message}]); Discord nests
+ * them ({a: {b: {_errors: [{code, message}]}}}), and its client hangs on a list where it expects the nesting.
+ */
+export function discordError(body: any) {
+    if (!body || typeof body !== "object" || typeof body.code !== "string") return body;
+    const out: any = { message: body.message, code: ERROR_CODES[body.code] ?? 0, fluxer_code: body.code };
+    if (body.retry_after != null) Object.assign(out, { retry_after: body.retry_after, global: !!body.global });
+    if (Array.isArray(body.errors)) {
+        out.message = "Invalid Form Body";
+        out.errors = {};
+        for (const e of body.errors) {
+            let node = out.errors;
+            for (const key of String(e?.path || "_root").split(".")) node = node[key] ??= {};
+            (node._errors ??= []).push({ code: e?.code ?? "BASE_TYPE_INVALID", message: e?.message ?? "" });
+        }
+    }
+    return out;
+}

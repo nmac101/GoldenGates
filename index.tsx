@@ -1,0 +1,481 @@
+/*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2026 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import { addMessagePreEditListener, addMessagePreSendListener, removeMessagePreEditListener, removeMessagePreSendListener } from "@api/MessageEvents";
+import { definePluginSettings } from "@api/Settings";
+import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
+import definePlugin, { OptionType } from "@utils/types";
+import { React, Tooltip, UserStore } from "@webpack/common";
+
+import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { ids, leaksJson } from "./scan";
+
+const settings = definePluginSettings({
+    token: {
+        type: OptionType.STRING,
+        description: "Your Fluxer user token. It is stored with your plugin settings, so anyone who can read those can use your Fluxer account.",
+        default: "",
+        restartNeeded: true
+    },
+    instance: {
+        type: OptionType.STRING,
+        description: "The Fluxer instance to connect to",
+        default: "https://fluxer.com",
+        restartNeeded: true
+    }
+});
+
+// Fluxer's logo, (c) Fluxer Platform AB, CC-BY-SA-4.0
+const LOGO_PATH = "M40.84 154.16c-.83 0-1.53-.68-1.42-1.5.1-.9.34-1.66.69-2.29a5 5 0 0 1 2.1-2.08 6.07 6.07 0 0 1 2.74-.65c.97 0 1.84.21 2.63.65a17 17 0 0 1 2.76 1.96c.7.6 1.26 1.02 1.66 1.28.41.24.88.36 1.4.36.82 0 1.47-.29 1.94-.88.23-.28.4-.62.52-1.03a1.9 1.9 0 0 1 1.73-1.57c.83 0 1.53.66 1.43 1.5a7.5 7.5 0 0 1-.69 2.3 5 5 0 0 1-2.12 2.08c-.87.43-1.79.65-2.75.65-.98 0-1.86-.21-2.65-.62a17.3 17.3 0 0 1-2.75-2c-.69-.6-1.24-1.02-1.67-1.27a2.71 2.71 0 0 0-1.4-.38c-.77 0-1.4.27-1.9.8-.26.27-.45.65-.57 1.12a1.86 1.86 0 0 1-1.68 1.57Zm0 8.64c-.83 0-1.53-.68-1.42-1.5.1-.9.34-1.67.69-2.3a5 5 0 0 1 2.1-2.08 6.07 6.07 0 0 1 2.74-.65c.97 0 1.84.22 2.63.65a17 17 0 0 1 2.76 1.96c.7.6 1.26 1.03 1.66 1.28.41.25.88.37 1.4.37.82 0 1.47-.3 1.94-.89.23-.28.4-.62.52-1.03a1.9 1.9 0 0 1 1.73-1.57c.83 0 1.53.67 1.43 1.5a7.5 7.5 0 0 1-.69 2.3 5 5 0 0 1-2.12 2.08c-.87.44-1.79.66-2.75.66-.98 0-1.86-.21-2.65-.62a17.3 17.3 0 0 1-2.75-2c-.69-.6-1.24-1.03-1.67-1.27a2.71 2.71 0 0 0-1.4-.39c-.77 0-1.4.27-1.9.8-.26.28-.45.65-.57 1.12a1.86 1.86 0 0 1-1.68 1.57z";
+const FluxerLogo = ({ height = 15, color = "currentColor", marginRight = 0 }) => (
+    <Tooltip text="Fluxer">
+        {props => (
+            <svg {...props} viewBox="39 147.2 20.4 16.7" width={height * 1.2} height={height} role="img" aria-label="Fluxer" style={{ flex: "none", marginLeft: 4, marginRight, verticalAlign: "middle" }}>
+                <path fill={color} d={LOGO_PATH} />
+            </svg>
+        )}
+    </Tooltip>
+);
+
+let SidebarLink: React.ComponentType<any> | undefined;
+
+// Built like Discord's own icons, which the sidebar asks for in the size "refresh_sm" (20 px), so themes treat it alike
+const NotesIcon = ({ size, color = "currentColor", ...props }: any) => (
+    <svg {...props} viewBox="0 0 24 24" width={typeof size === "number" ? size : 20} height={typeof size === "number" ? size : 20} fill="none" aria-hidden="true" role="img" xmlns="http://www.w3.org/2000/svg">
+        <path fill={color} d="M6 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3H6Zm2 5h8a1 1 0 1 1 0 2H8a1 1 0 0 1 0-2Zm0 4h8a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2Zm0 4h5a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2Z" />
+    </svg>
+);
+
+const logoFor = (id?: string, props?: Parameters<typeof FluxerLogo>[0]) => id && ids.has(id) ? <FluxerLogo {...props} /> : null;
+const connect = () => start(settings.store.instance, settings.store.token);
+
+/** The bottom of your own Fluxer profile card, where Discord has "Edit Profile" */
+const EditProfileButton = ErrorBoundary.wrap(({ onClose }: { onClose?: () => void; }) => (
+    <Button
+        style={{ width: "100%" }}
+        onClick={() => {
+            onClose?.();
+            editFluxerProfile();
+        }}
+    >
+        Edit Fluxer Profile
+    </Button>
+), { noop: true });
+
+export default definePlugin({
+    name: "GoldenGates",
+    description: "Shows your Fluxer DMs, group chats, friends and communities inside Discord, marked with a Fluxer logo",
+    authors: [{ name: "nmac101", id: 0n }],
+    dependencies: ["MemberListDecoratorsAPI", "MessageDecorationsAPI", "NicknameIconsAPI", "MessageEventsAPI"],
+    settings,
+
+    patches: [
+        {
+            // Discord's avatar hook: your Fluxer avatar and no Discord decoration in Fluxer places
+            find: "avatarOverride:E,avatarDecorationOverride:A}=e",
+            replacement: {
+                match: /function\((\i)\)\{(?=let\{userId:\i,guildId:\i,size:\i,showPending:\i=!1,animateOnHover:\i=!1,avatarOverride:\i,avatarDecorationOverride:\i\}=\1)/,
+                replace: "$&$1=$self.fluxerAvatarHook($1);"
+            }
+        },
+        {
+            // The profile card from a message's avatar: your Fluxer profile on your Fluxer messages
+            find: ".isInteractionPlaceholder(),",
+            replacement: {
+                match: /(\{targetElementRef:\i,user:)(\i)\.author(,guildId:\i,channelId:\2\.channel_id)/,
+                replace: "$1$self.displayAuthor($2)$3"
+            }
+        },
+        {
+            // The profile card itself, which takes the user again from the message
+            find: "renderUserGuildPopout: user should never be null",
+            replacement: {
+                match: /(let (\i)=null!=(\i)\.webhookId\?\3\.author:\i\.default\.getUser\(\3\.author\.id\)\?\?\3\.author;)(.{0,120}?let (\i)=\i\.default\.getCurrentUser\(\);)/,
+                // ... and shows it as your own
+                replace: "$1$2=$self.displayAuthor({author:$2,channel_id:$3.channel_id});$4$5=$self.popoutViewer($5,$2);"
+            }
+        },
+        {
+            // The bottom of a profile card: no "Message @you" box on your own Fluxer card
+            find: '"edit-profile-popout"',
+            replacement: [
+                {
+                    match: /(\i=\(0,\i\.\i\)\((\i)\.id,\i\))(?=;return\(0,\i\.jsxs\)\("div",\{className:\i\.\i,children:\[\i&&)/,
+                    replace: "$1&&!$self.isFluxerSelf($2.id)"
+                },
+                {
+                    // ... but a button that edits your Fluxer profile, where Discord's edits your Discord one
+                    match: /(!\i&&\(0,\i\.jsx\)\()(\i)(?=,\{user:(\i),guildId:\i,onClose:\i,fullWidth:!0,appContext:\i\}\))/,
+                    replace: "$1$self.isFluxerSelf($3.id)?$self.EditProfileButton:$2"
+                }
+            ]
+        },
+        {
+            // The top of that card: no "Add Friend" button
+            find: /\i=\i\.length>0\|\|\i\|\|\i;if\(null==\i\|\|\i\.bot\|\|\i\|\|/,
+            replacement: {
+                match: /(\i)=(\(0,\i\.\i\)\(\[\i\.default\],\(\)=>\i\.default\.getId\(\)===(\i)\.id\))(?=,\i=\(0,\i\.\i\)\(\[\i\.\i\],\(\)=>\i\.\i\.getRelationshipType\()/,
+                replace: "$1=$2||$self.isFluxerSelf($3.id)"
+            }
+        },
+        {
+            // ... and no "More" menu, which is all about another user (block, report, ...): on the card, and in the full profile
+            find: '"UserProfileOverflowMenuBannerButton"',
+            replacement: {
+                match: /function \i\((\i)\)\{(?=(?:let \i=\i\.useRef\(null\);)?return\(0,\i\.jsx\)\(\i\.\i,\{user:\1\.user,guildId:\1\.guildId,location:"UserProfileOverflowMenu(?:Banner|Icon)Button")/g,
+                replace: "$&if($self.isFluxerSelf($1.user.id))return null;"
+            }
+        },
+        {
+            // The profile editor's list of profiles: your Fluxer profile, below the main one
+            find: '"MAIN_PROFILE"',
+            replacement: [
+                {
+                    match: /\?\[(\i),\.\.\.(\i)\]:\[\1,(?=\{id:\i\.id,label:\i\.name,value:\i\.id,leading:)/,
+                    replace: "?[$1,...$self.fluxerProfileOptions(),...$2]:[$1,...$self.fluxerProfileOptions(),"
+                },
+                {
+                    // The editor itself, which tells here whose profile it has open ...
+                    match: /(\i=\(0,\i\.\i\)\(\i\.id,)(\i)(?=\);\(0,\i\.\i\)\(\i,\i,\i\.\i\.MODAL_V2\))/,
+                    replace: "$1$self.setEditedProfile($2)"
+                },
+                {
+                    // ... so that its Nitro checks let you change the avatar, banner and bio of your Fluxer profile
+                    match: /\i\.\i\.canUsePremiumProfileCustomization\(\i(?:\.default\.getCurrentUser\(\))?\)/g,
+                    replace: "($self.editingFluxerProfile()||$&)"
+                },
+                {
+                    // The full profile of your Fluxer account is viewed as your own
+                    match: /(\{user:(\i),currentUser:(\i),guildId:\i,originGuildId:\i,channelId:\i,messageId:[^}]{0,400}\}=\i,\i=\2\.id===)\3\.id/,
+                    replace: "$1($3=$self.popoutViewer($3,$2)).id"
+                },
+                {
+                    // The theme colors of your Fluxer profile are its one accent color: one picker, which sets both
+                    match: /(function \i\((\i)\)\{let\{user:\i,guildId:(\i),disabled:\i=!1\}=\2,)(?=\i=\(0,\i\.\i\)\(\i\.id,\3\),\{currentProfileThemeColors:)/,
+                    replace: "$1vcFluxer=$self.isFluxerSelf($3),"
+                },
+                {
+                    match: /(onSelectPrimaryColor:(\i)=>\{\(\i\?\.\[0\]==null\|\|\2!==\i\[0\]\)&&\i\(\[\2,)(\i)(\]\)\}.{0,120}?,suggestedColors:\i,disabled:\i)(?=,deleteButton:)/,
+                    replace: "$1vcFluxer?$2:$3$4,vcSingle:vcFluxer"
+                },
+                {
+                    match: /(?=\(0,\i\.jsx\)\(\i,\{color:\i,ariaLabel:[^}]{0,200}isOpen:"theme-secondary"===)/,
+                    replace: "!arguments[0].vcSingle&&"
+                },
+                {
+                    // No avatar decoration, which Fluxer doesn't have
+                    match: /(errorMessageId:null!=\i\?\i:void 0\}\),)(\(0,\i\.jsx\)\(\i\.A,\{user:\i,guildId:(\i),disabled:\i,errorMessageId:null!=\i\?\i:void 0\}\))/,
+                    replace: "$1!$self.isFluxerSelf($3)&&$2"
+                },
+                {
+                    // A full profile's tabs: no board, activity or wishlist on a Fluxer profile, and no tab row when none is left
+                    match: /\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,items:(\i),/,
+                    replace: "$self.fluxerProfileTabs($3,$1.id,$2).length>0&&$&"
+                },
+                {
+                    match: /(\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,items:)(\i),/,
+                    replace: "$1$self.fluxerProfileTabs($4,$2.id,$3),"
+                },
+                {
+                    // What Fluxer has no place for is left out: nameplate, display name style, profile effect and frame
+                    match: /\(0,\i\.jsx\)\(\i,\{user:\i,guildId:(\i),disabled:\i\|\|\i(?:,errorMessage:\i)?\}\)/g,
+                    replace: "!$self.isFluxerSelf($1)&&$&"
+                }
+            ]
+        },
+        {
+            // Banner URLs: those of Fluxer users, and of your Fluxer profile, are on Fluxer
+            find: "GUILD_MEMBER_BANNER(",
+            replacement: {
+                match: /function \i\((\i)\)\{let \i,\{id:\i,(?:guildId:\i,)?banner:\i,canAnimate:\i,size:\i\}=\1;/g,
+                replace: "$&{const fluxerBanner=$self.fluxerBanner($1);if(fluxerBanner)return fluxerBanner}"
+            }
+        },
+        {
+            // ... and from its name
+            find: '"data-username-has-gradient"',
+            all: true,
+            replacement: {
+                match: /(\i=\i\?\?)(\i)\.author(?=,\i=null!=\i&&null!=\i\?\(0,\i\.jsx\)\(\i\.\i,\{targetElementRef)/,
+                replace: "$1$self.displayAuthor($2)"
+            }
+        },
+        {
+            // The name on a message: your Fluxer name on your messages in Fluxer chats
+            find: "Result cannot be null because the message is not null",
+            replacement: {
+                match: /function (\i)\((\i)\)\{(?=let\{user:\i,channel:\i,guild:\i,memberColorRole:\i,member:\i,userName:\i)/,
+                replace: "function $1($2){$2=$self.fluxerAuthor($2);return $self.fluxerAuthorResult($2,vc$1($2))}function vc$1($2){"
+            }
+        },
+        {
+            // The "add people" dialog of a group DM: only that platform's people, and that platform's size limit
+            find: '"PrivateChannelRecipientsInvite"',
+            replacement: [
+                {
+                    match: /\(0,\i\.\i\)\(\{useNitroCapExperiment:!0\}\)/g,
+                    replace: "$self.groupDmLimitFor(this,$&)"
+                },
+                {
+                    match: /getDisplayedResults\(\)\{/,
+                    replace: "getDisplayedResults(){return $self.recipientsFor(this,this.vcAllDisplayedResults())}vcAllDisplayedResults(){"
+                },
+                {
+                    match: /getResultsSections\(\)\{/,
+                    replace: "getResultsSections(){return this.vcAllResultsSections()?.map(s=>({...s,results:$self.recipientsFor(this,s.results)}))??null}vcAllResultsSections(){"
+                }
+            ]
+        },
+        {
+            // Links in messages: a Fluxer invite link counts as an invite, so it gets an invite card
+            find: "url:null,inviteHostRemainingPath:null",
+            replacement: {
+                match: /function (\i)\((\i),(\i)\)\{\i\.has\(\3\)\|\|\(\i\.add\(\3\),\i\.push\(\{type:\2,code:\3,url:(\i)\}\)\)\}/,
+                replace: "$&{const fluxerCode=$self.fluxerInviteCode($4);if(fluxerCode){$1(\"INVITE\",fluxerCode);continue}}"
+            }
+        },
+        {
+            // The address of an invite: fluxer.gg for a Fluxer one
+            find: "GUILD_TEMPLATE_HOST}/${",
+            replacement: {
+                match: /(\i):function\((\i)\)\{return`\$\{location\.protocol\}\/\/\$\{window\.GLOBAL_ENV\.INVITE_HOST\}/,
+                replace: "$1:function($2){return`${location.protocol}//${$self.inviteHostFor($2)}"
+            }
+        },
+        {
+            find: "=window.GLOBAL_ENV.INVITE_HOST;return e=`/${",
+            replacement: {
+                match: /(\i)=window\.GLOBAL_ENV\.INVITE_HOST;return (\i)=`\/\$\{(\i)\}`/,
+                replace: "$1=$self.inviteHostFor($3);return $2=`/${$3}`"
+            }
+        },
+        {
+            // Clicking a link: Fluxer invites and bot install links open in Discord
+            find: "trackAnnouncementMessageLinkClicked({",
+            replacement: {
+                match: /function (\i\(\i,\i\)\{)(?=.{0,150}trusted:)/,
+                replace: "function $1if($self.openFluxerLink(arguments[0]?.href,arguments[1]))return;"
+            }
+        },
+        {
+            // Discord's Nitro checks for emoji and stickers: in a Fluxer chat, Plutonium counts instead
+            find: "canUseCustomStickersEverywhere:",
+            replacement: {
+                match: /(canUseAnimatedEmojis:|canUseEmojisEverywhere:|canUseCustomStickersEverywhere:)(\i\.\i)(?=[,}])/g,
+                replace: "$1$self.withPlutonium($2)"
+            }
+        },
+        {
+            // Picking a GIF: a favorite of the other platform is uploaded instead of linked
+            find: "handleSelectGIF=",
+            replacement: {
+                match: /handleSelectGIF=\((\i),\i\)=>\{/,
+                replace: "$&if($self.sendGifAcross($1))return;"
+            }
+        },
+        {
+            // What the GIF picker lists as favorites, and whether a GIF's star is filled
+            find: /return \i\.favoriteGifs\?\.gifs\?\?\i\}/,
+            replacement: {
+                match: /return (\i)\.favoriteGifs\?\.gifs\?\?(\i)\}/,
+                // the hook also listens to the switch, so the picker redraws when it changes
+                replace: "return $self.useGifs(),$self.withFluxerGifs($1.favoriteGifs?.gifs??$2)}"
+            }
+        },
+        {
+            // Unfavoriting a GIF
+            find: "GIF_UNFAVORITED,{total_num_favorited",
+            replacement: {
+                // inside the update, which other plugins (FavoriteAnything) leave alone when they wrap the function
+                match: /updateAsync\("favoriteGifs",\i=>\{(?=(\i) in \i\.gifs\?delete)/,
+                replace: "$&$self.unfavoriteGif($1);"
+            }
+        },
+        {
+            // The Personal Notes link gets its logo in the slot the DM rows below it use, so both sit alike
+            find: "PrivateChannel.renderAvatar",
+            replacement: {
+                match: /(?<=color:"currentColor"\}\),name:\i,)(?=innerClassName:)/,
+                replace: "decorators:$self.renderNotesDecorator(arguments[0].route),"
+            }
+        },
+        {
+            // Personal Notes, below Friends in the DM sidebar
+            find: '"nitro-tab-group"',
+            replacement: [
+                {
+                    // the sidebar's link component, taken from the Friends link
+                    match: /(\(0,\i\.jsx\)\()(\i\.\i)(?=,\{showHoverGradient:\i,onClick:\i,selected:\i,route:\i\.\i\.FRIENDS)/,
+                    replace: "$1$self.setSidebarLink($2)"
+                },
+                {
+                    match: /(?<=\(0,\i\.jsx\)\(\i,\{selected:\i===\i\.\i\.FRIENDS\},"friends"\),)/,
+                    replace: "$self.renderNotesLink(arguments[0].selectedChannelId),"
+                }
+            ]
+        },
+        {
+            // Community name in the tooltip of the server list: the full one and the plain one
+            find: "GuildTooltip.serverTooltipNotificationContext",
+            replacement: [
+                {
+                    match: /(?<=className:\i\(\)\(\i\.\i,\i\.\i\),children:)(\i)\.name(?=\}\)\]\}\),"disabled"!==)/,
+                    replace: "[$1.name,$self.renderGuildLogo($1.id,12)]"
+                },
+                {
+                    match: /(?<=shouldShowNotificationContext:\i\}\):)(\i)\.name(?=\}\),\[)/,
+                    replace: "[$1.name,$self.renderGuildLogo($1.id,12)]"
+                }
+            ]
+        },
+        {
+            // Community name at the top of the channel list
+            find: "favorite-guild-header-add-context",
+            replacement: {
+                // inside the name text, so it sits right after the name
+                match: /(?<=function \i\(\i\)\{let\{guild:(\i)\}=\i;return\(0,\i\.jsx\)\(\i\.\i,\{variant:"body-md\/semibold",lineClamp:1,className:\i\.\i,children:)\(0,\i\.\i\)\(\i\)(?=\}\))/,
+                replace: "[$&,$self.renderGuildLogo($1.id,12)]"
+            }
+        },
+        {
+            // The one function that saves Discord's server list, whatever changed it
+            find: 'updateAsync("guildFolders"',
+            replacement: {
+                match: /function\((\i)\)\{(?=return \i\.\i\.updateAsync\("guildFolders",)/,
+                replace: "$&$1=$self.saveFolders($1);"
+            }
+        },
+        {
+            // Sticker images. The function that builds their address can't be replaced at runtime like the avatar ones.
+            find: 'location:"sticker_url"',
+            replacement: {
+                match: /function\((\i)\)\{(?=let\{isPreview:\i=!1,size:\i=\d+\})/,
+                replace: "$&const fluxerUrl=$self.stickerUrl($1,arguments[1]);if(fluxerUrl)return fluxerUrl;"
+            }
+        },
+        {
+            // Server list icon
+            find: "getRecipientId()):null;",
+            replacement: {
+                match: /(?<="data-drop-hovering".{0,100}selected:(?:\i|!0),upperBadge:[^,]+,lowerBadge:\i)(?=,)/,
+                replace: ",...$self.guildBadge(arguments[0]?.guild?.id)"
+            }
+        },
+        {
+            // Analytics events are dropped where they are queued, which covers both the batched and the on-unload request.
+            // NoTrack blocks all of them by default; this is for when it is turned off or badge tracking is allowed.
+            find: '"AnalyticsTrackingStore"',
+            replacement: {
+                match: /handleTrack=function\((\i)\)\{/,
+                replace: "$&if($self.leaksJson($1.properties))return false;"
+            }
+        },
+        {
+            // Friends list row: hands the logo to the name component below
+            find: "hasUniqueUsername()}),usernameClass",
+            replacement: {
+                match: /(?<=discriminatorClass:\i\.\i,showAccountIdentifier:\i,)showGuildTag:!0/,
+                replace: "$&,vcFluxerLogo:$self.renderFriendLogo(arguments[0].user)"
+            }
+        },
+        {
+            // The name component puts it where a server tag goes: between the display name and the username
+            find: "overrideDiscriminator:",
+            replacement: [
+                {
+                    // taken out of the props it passes on, so it can't reach the page as an attribute
+                    match: /(?<=hideDiscriminator:\i=!1,)(?=displayNameStylesType:)/,
+                    replace: "vcFluxerLogo,"
+                },
+                {
+                    match: /(?<=\i\.hasUniqueUsername\(\),)(\i)=(\i\?\(0,\i\.jsx\)\(\i,\{user:\i\}\):null)/,
+                    replace: "$1=vcFluxerLogo?[vcFluxerLogo,$2]:$2"
+                }
+            ]
+        }
+    ],
+
+    leaksJson,
+    fluxerAuthorResult,
+    fluxerAvatarHook,
+    displayAuthor,
+    popoutViewer,
+    isFluxerSelf,
+    EditProfileButton,
+    setEditedProfile,
+    fluxerBanner,
+    fluxerProfileTabs,
+    editingFluxerProfile,
+    fluxerProfileOptions() {
+        const id = fluxerProfileId();
+        return id ? [{ id, value: id, label: "Fluxer Profile", leading: <FluxerLogo color="var(--icon-default)" /> }] : [];
+    },
+    fluxerAuthor,
+    groupDmLimitFor,
+    recipientsFor,
+    fluxerInviteCode,
+    inviteHostFor,
+    openFluxerLink,
+    withPlutonium,
+    sendGifAcross,
+    useGifs: () => React.useSyncExternalStore(subscribeGifs, gifSnapshot),
+    withFluxerGifs,
+    unfavoriteGif,
+    setSidebarLink(component: typeof SidebarLink) {
+        return SidebarLink = component;
+    },
+    // In the wrapper Equicord puts around the decorators of a DM row, for the same spacing and centering
+    renderNotesDecorator: (route?: string) => route === `/channels/@me/${notesChannelId()}`
+        ? <div className="vc-member-list-decorators-wrapper"><FluxerLogo height={11} /></div>
+        : null,
+    // null while Fluxer isn't connected: the sidebar keeps a row for anything else
+    renderNotesLink(selected?: string) {
+        const id = notesChannelId();
+        return id && SidebarLink
+            ? <SidebarLink key="fluxer-notes" selected={selected === id} route={`/channels/@me/${id}`} icon={NotesIcon} text="Personal Notes" />
+            : null;
+    },
+    stickerUrl,
+    saveFolders,
+    renderGuildLogo: (id?: string, height?: number) => logoFor(id, { color: "var(--text-default)", height }),
+    // In the color of the display name next to it; the default one is too faint on that row
+    renderFriendLogo: (user?: { id: string; }) => logoFor(user?.id, { color: "var(--text-default)" }),
+    // Spread into the props of a server list icon: a round badge at its top right corner
+    guildBadge: (id?: string) => id && ids.has(id) ? {
+        upperBadge: (
+            <div style={{ width: 16, height: 16, borderRadius: 8, background: "var(--background-base-lowest)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <svg viewBox="39 147.2 20.4 16.7" width={11} height={9} role="img" aria-label="Fluxer"><path fill="var(--text-default)" d={LOGO_PATH} /></svg>
+            </div>
+        )
+    } : {},
+    // DM list: `user` is missing on group DMs. Discord fades out the last 16px of a row, where a long name pushes
+    // the logo; the margin makes the name give way instead.
+    renderMemberListDecorator: ({ user, channel }) => logoFor(channel?.id ?? user?.id, { height: 11, marginRight: 16 }),
+    renderMessageDecoration: ({ message }) => logoFor(message?.channel_id),
+    // Profiles, next to the name. The icons sit in a container with its own (dark) color, so the text color is named.
+    renderNicknameIcon: ({ userId }) => logoFor(userId, { color: "var(--text-default)" }),
+
+    flux: {
+        // Discord's own READY wipes its stores, and it is also the first moment the Discord account is known
+        CONNECTION_OPEN() {
+            onDiscordReady(settings.store.instance, settings.store.token);
+        },
+        // Favorite GIFs changed on Discord, which are mirrored to Fluxer
+        USER_SETTINGS_PROTO_UPDATE: onDiscordSettings
+    },
+
+    start() {
+        if (UserStore.getCurrentUser()) connect();
+        addMessagePreSendListener(onPreSend);
+        addMessagePreEditListener(onPreEdit);
+    },
+    stop() {
+        removeMessagePreSendListener(onPreSend);
+        removeMessagePreEditListener(onPreEdit);
+        stop();
+    }
+});
