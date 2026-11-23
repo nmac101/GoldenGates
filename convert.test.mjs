@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, discordError, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, setField, shape, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, setField, shape, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -287,4 +287,12 @@ test("an audio frame is encrypted the way LiveKit's apps expect and decrypted ag
     assert.equal(await decryptFrame(key, frame.buffer, new Uint8Array()), null, "not encrypted");
     // the server's own silence: passed on without its marker
     assert.deepEqual(new Uint8Array(await decryptFrame(key, Uint8Array.from([0xf8, 0xff, 0xfe, 9, 9]).buffer, Uint8Array.from([9, 9]))), Uint8Array.from([0xf8, 0xff, 0xfe]));
+});
+
+test("guildSettings lists the channel overrides Fluxer keys by channel", () => {
+    const s = { guild_id: "1", muted: true, message_notifications: 1, channel_overrides: { "2": { muted: true, message_notifications: 3 } } };
+    assert.deepEqual(guildSettings(s), { ...s, channel_overrides: [{ channel_id: "2", muted: true, message_notifications: 3 }] });
+    const listed = { guild_id: "1", channel_overrides: [{ channel_id: "2" }] };
+    assert.deepEqual(guildSettings(listed), listed);
+    assert.deepEqual(guildSettings({ guild_id: "1", channel_overrides: null }).channel_overrides, []);
 });

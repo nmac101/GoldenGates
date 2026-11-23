@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -213,6 +213,22 @@ export default definePlugin({
             }
         },
         {
+            // The message length limit (chat bar, character counter): in a Fluxer chat, Fluxer's
+            find: ".getCurrentUser())?4e3:2e3}",
+            replacement: {
+                match: /\i\.\i\.canUseIncreasedMessageLength\(\i\.getCurrentUser\(\)\)\?4e3:2e3/,
+                replace: "$self.maxMessageLength($&)"
+            }
+        },
+        {
+            // ... and the check before sending: in a Fluxer chat, the "message too long" alert instead of a Nitro upsell
+            find: "userCanUsePremiumMessageLength:",
+            replacement: {
+                match: /(channel:(\i),.{0,300}?let \i=)(\i\?4e3:2e3)(;if\(\i\.length>\i\)\{if\()/,
+                replace: "$1$self.maxMessageLength($3,$2?.id)$4$self.isFluxerChat($2?.id)||"
+            }
+        },
+        {
             // The "add people" dialog of a group DM: only that platform's people, and that platform's size limit
             find: '"PrivateChannelRecipientsInvite"',
             replacement: [
@@ -375,6 +391,14 @@ export default definePlugin({
             }
         },
         {
+            // Server member list: a bot's logo goes after its APP tag, where the decorators (placed before it) can't reach
+            find: "#{intl::GUILD_OWNER}),children:",
+            replacement: {
+                match: /\(0,\i\.jsx\)\(\i,\{user:(\i)\}\)(?=,\(0,\i\.jsx\)\(\i,\{isOwner:)/,
+                replace: "$&,$self.renderBotLogo($1)"
+            }
+        },
+        {
             // Friends list row: hands the logo to the name component below
             find: "hasUniqueUsername()}),usernameClass",
             replacement: {
@@ -390,14 +414,6 @@ export default definePlugin({
                     // taken out of the props it passes on, so it can't reach the page as an attribute
                     match: /(?<=hideDiscriminator:\i=!1,)(?=displayNameStylesType:)/,
                     replace: "vcFluxerLogo,"
-        {
-            // Server member list: a bot's logo goes after its APP tag, where the decorators (placed before it) can't reach
-            find: "#{intl::GUILD_OWNER}),children:",
-            replacement: {
-                match: /\(0,\i\.jsx\)\(\i,\{user:(\i)\}\)(?=,\(0,\i\.jsx\)\(\i,\{isOwner:)/,
-                replace: "$&,$self.renderBotLogo($1)"
-            }
-        },
                 },
                 {
                     match: /(?<=\i\.hasUniqueUsername\(\),)(\i)=(\i\?\(0,\i\.jsx\)\(\i,\{user:\i\}\):null)/,
@@ -424,6 +440,8 @@ export default definePlugin({
     },
     fluxerAuthor,
     groupDmLimitFor,
+    isFluxerChat,
+    maxMessageLength,
     recipientsFor,
     fluxerInviteCode,
     inviteHostFor,

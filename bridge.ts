@@ -14,7 +14,7 @@ import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findStoreLazy } from "@webpack";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { discordError, emoji, entriesOf, FavoriteGif, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, memberListId, message, presence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, memberListId, message, presence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -167,7 +167,11 @@ async function writeFolders() {
 const PREFS_FIELD = 707070; // far above the field numbers Fluxer uses, and outside protobuf's reserved 19000-19999
 const LOCAL_KEY = "FluxerBridge_settings"; // old project name, kept so the saved copy carries over
 /** What is kept on Fluxer. `discordId` is the Discord account the Fluxer account is linked to. */
-let stored: { discordId?: string; layout?: LayoutEntry[]; /** the favorite GIFs as last mirrored */ gifs?: string[]; } = {};
+let stored: {
+    discordId?: string; layout?: LayoutEntry[];
+    /** the favorite GIFs as last mirrored, by their Discord address */ gifs?: string[];
+    /** Discord-hosted favorites copied to Fluxer's saved media: Discord address -> the copy */ hosted?: Record<string, { url: string; meme: string; }>;
+} = {};
 let prefs: Uint8Array = new Uint8Array(); // the snapshot as Fluxer last gave it
 let fluxerGifs: ReturnType<typeof favoriteGifs> = {}; // the favorite GIFs in it, in Discord's shape
 
@@ -309,6 +313,17 @@ function saveStored(fromDiscord = false) {
 const readStates = new Map<string, { message_id: string; mention_count: number; }>();
 const applyReadState = (channel_id: string) => receive("MESSAGE_ACK", { channel_id, ...readStates.get(channel_id), manual: true, version: 0 });
 
+// Your notification settings of each community (level, mute, overrides per channel), in Discord's form. Discord forgets
+// them with every READY of its own, so they go in again with each community.
+const notificationSettings = new Map<string, any>();
+const applyNotificationSettings = (guildId: string) =>
+    notificationSettings.has(guildId) && dispatch("USER_GUILD_SETTINGS_FULL_UPDATE", { userGuildSettings: [notificationSettings.get(guildId)] });
+function setNotificationSettings(s: any) {
+    if (!s?.guild_id) return; // the DMs' settings (guild_id null) would replace Discord's own
+    notificationSettings.set(s.guild_id, guildSettings(fix(s)));
+    if (guilds.has(s.guild_id)) applyNotificationSettings(s.guild_id);
+}
+
 function addGuild(raw: any) {
     if (raw.unavailable) return;
     const g = guild(fix(raw));
@@ -318,6 +333,7 @@ function addGuild(raw: any) {
     g.voice_states = (raw.voice_states ?? []).map((v: any) => voiceState({ ...v, guild_id: raw.id })).filter(Boolean);
     receive("GUILD_CREATE", g);
     for (const c of [...g.channels, ...g.threads]) if (readStates.has(c.id)) applyReadState(c.id);
+    applyNotificationSettings(g.id);
 }
 
 function removeGuild(id: string) {
@@ -782,6 +798,7 @@ function forget() {
     guilds.clear();
     guildChannels.clear();
     readStates.clear();
+    notificationSettings.clear();
     pinned.clear();
     clearVoice(false);
     folders = [];
@@ -835,6 +852,8 @@ function onReady(d: any) {
     // by the ID as Fluxer has it: the one of Personal Notes is the account's own
     fix(d.read_states ?? []); // records their IDs
     for (const r of d.read_states ?? []) if (r.last_message_id) readStates.set(r.id, { message_id: r.last_message_id, mention_count: r.mention_count ?? 0 });
+    notificationSettings.clear();
+    (d.user_guild_settings ?? []).forEach(setNotificationSettings); // applied as each community comes in
     inject();
 
     setFolders(d.user_settings?.guild_folders);
@@ -849,6 +868,7 @@ function onDispatch(t: string, raw: any) {
     if (t === "READY") return onReady(raw);
     if (!raw) return;
     if (t === "USER_PINNED_DMS_UPDATE") return setPinned(Array.isArray(raw) ? raw : []);
+    if (t === "USER_GUILD_SETTINGS_UPDATE") return setNotificationSettings(raw);
     if (t === "USER_SETTINGS_UPDATE") {
         readPrefs(raw.synced_preferences);
         if (!raw.guild_folders) return;
@@ -1013,6 +1033,13 @@ const isFluxer = (req: any) => typeof req?.url === "string" && (
 // is that platform's. A new group DM takes the platform of the first person picked.
 
 let groupDmLimit = 50;
+let messageLength = 2000, premiumMessageLength = 4000;
+
+/** The message length limit of a chat: Fluxer's in a Fluxer chat (the selected one when no channel is given), else Discord's */
+export const maxMessageLength = (discordLimit: number, channelId = SelectedChannelStore.getChannelId()) =>
+    isFluxerChat(channelId) ? plutonium ? premiumMessageLength : messageLength : discordLimit;
+
+export const isFluxerChat = (channelId: string) => gateOpen && ids.has(channelId);
 
 /** The platform of the group DM the dialog is for: true for Fluxer, false for Discord, null while not yet decided */
 function dialogPlatform(dialog: any): boolean | null {
@@ -1291,12 +1318,7 @@ const RESPONSES: [RegExp, (body: any, path: string) => any][] = [
     [/^\/guilds\/\d+\/members(\/|$)/, member],
     [/^\/stickers\/\d+$/, s => sticker(s, s.guild_id)],
     [/^\/(invites\/[\w-]+|channels\/\d+\/invites|guilds\/\d+\/invites)$/, inviteToDiscord],
-    // Fluxer keys the channel overrides by channel, Discord lists them
-    [/^\/users\/@me\/guilds\/\d+\/settings$/, s => ({
-        ...s,
-        channel_overrides: Array.isArray(s.channel_overrides) ? s.channel_overrides
-            : Object.entries<any>(s.channel_overrides ?? {}).map(([channel_id, o]) => ({ channel_id, ...o }))
-    })],
+    [/^\/users\/@me\/guilds\/\d+\/settings$/, guildSettings],
     // Thread lists, forum search and the first messages of forum posts
     [/^\/(channels\/\d+(\/users\/@me)?\/threads\/.+|guilds\/\d+\/threads\/active)$/, b => ({ first_messages: [], ...b, threads: b.threads ?? [], members: b.members ?? [] })],
     [/^\/channels\/\d+\/post-data$/, b => ({
@@ -1666,9 +1688,54 @@ function fluxerOnly(url: string) {
 }
 
 let gifTimer: ReturnType<typeof setTimeout> | undefined;
-function scheduleGifSync() {
+function scheduleGifSync(delay = 1500) {
     clearTimeout(gifTimer);
-    gifTimer = setTimeout(() => syncGifs().catch(e => logger.error("Could not mirror the favorite GIFs", e)), 1500);
+    gifTimer = setTimeout(() => syncGifs().catch(e => logger.error("Could not mirror the favorite GIFs", e)), delay);
+}
+
+// A Discord favorite hosted on Discord's CDN would go out from the Fluxer app as a link to Discord, which expires. Fluxer
+// gets its own copy instead, in its saved media, and its favorite is that copy. The mirroring itself goes by Discord's
+// addresses; these turn one platform's address into the other's.
+const DISCORD_CDN = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+const onDiscordCdn = (url: string) => DISCORD_CDN.has(URL.parse(url)?.host ?? "");
+const toFluxerUrl = (url: string) => stored.hosted?.[url]?.url ?? url;
+/** A Fluxer attachment address without its signature, which Fluxer takes off the favorites it stores */
+const withoutSignature = (url: string) => {
+    const u = URL.parse(url);
+    if (!u) return url;
+    for (const p of ["ex", "is", "hm"]) u.searchParams.delete(p);
+    return u.href;
+};
+const toDiscordUrl = (url: string) => Object.entries(stored.hosted ?? {}).find(([, h]) => h.url === withoutSignature(url))?.[0] ?? url;
+/** Copies that failed this session (saved media full, already saved by hand, ...), not tried again until a restart */
+const hostingFailed = new Set<string>();
+
+/** Copies the Discord-hosted favorites among `urls` to Fluxer. Returns false when Fluxer asked to wait. */
+async function hostOnFluxer(urls: string[], discord: Record<string, FavoriteGif>) {
+    const todo = urls.filter(url => onDiscordCdn(url) && discord[url] && !stored.hosted?.[url] && !hostingFailed.has(url));
+    if (!todo.length) return true;
+    // Discord's attachment addresses expire; old favorites keep the address they had when saved
+    const res = await RestAPI.post({ url: "/attachments/refresh-urls", body: { attachment_urls: todo.map(url => discord[url].src) } }).catch(() => null);
+    const fresh = new Map<string, string>((res?.body?.refreshed_urls ?? []).map((r: any) => [r.original, r.refreshed]));
+    for (const url of todo) {
+        const src = discord[url].src;
+        const made = await Native.request(token, "POST", "/users/@me/memes", JSON.stringify({ url: fresh.get(src) || src }));
+        if (made.status === 429) {
+            scheduleGifSync((Number(JSON.parse(made.text).retry_after) || 60) * 1000);
+            return false;
+        }
+        if (made.status >= 300) {
+            hostingFailed.add(url);
+            logger.warn(`Could not copy a favorite GIF to Fluxer (HTTP ${made.status}), it stays a link to Discord: ${made.text.slice(0, 200)}`);
+            continue;
+        }
+        const meme = JSON.parse(made.text);
+        stored.hosted = { ...stored.hosted, [url]: { url: withoutSignature(meme.url), meme: meme.id } };
+        saveLocal(); // so a failed save to Fluxer doesn't make another copy next time
+        // the favorite Fluxer gets is made from these
+        discord[url] = { ...discord[url], src: meme.url, format: String(meme.content_type).startsWith("video/") ? 2 : 1, width: meme.width ?? discord[url].width, height: meme.height ?? discord[url].height };
+    }
+    return true;
 }
 
 async function syncGifs() {
@@ -1676,15 +1743,15 @@ async function syncGifs() {
     if (!gateOpen || !(UserSettingsProtoStore as any).hasLoaded(2)) return;
     const discord = discordGifs();
     const discordList = Object.entries(discord).sort((a, b) => b[1].order - a[1].order).map(([url]) => url);
-    const fluxerList = Object.keys(fluxerGifs);
+    const fluxerList = Object.keys(fluxerGifs).map(toDiscordUrl);
     const all = mirrorGifs(discordList, fluxerList, stored.gifs, fluxerOnly);
 
     const onDiscord = all.filter(url => !fluxerOnly(url));
     const next = Object.fromEntries(onDiscord.map((url, i) => {
-        const g = discord[url] ?? fluxerGifs[url];
-        // from Fluxer, the GIF provider's own address, which Discord can show without Fluxer
+        const g = discord[url] ?? fluxerGifs[toFluxerUrl(url)];
+        // from Fluxer, the GIF provider's own address, which Discord can show without Fluxer; for a copy, Discord's original
         const { format, width, height } = g;
-        const src = discord[url] ? g.src : (g.rawSrc || g.src);
+        const src = discord[url] ? g.src : stored.hosted?.[url] ? url : (g.rawSrc || g.src);
         return [url, { format, src, width, height, order: onDiscord.length - i }];
     }));
     const key = (gifs: Record<string, { order: number; }>) => JSON.stringify(Object.entries(gifs).map(([url, g]) => [url, g.order]).sort());
@@ -1697,13 +1764,26 @@ async function syncGifs() {
         }, 0);
     }
 
-    if (JSON.stringify(all) !== JSON.stringify(fluxerList) || JSON.stringify(all) !== JSON.stringify(stored.gifs)) {
+    const forFluxer = { ...discord };
+    const done = await hostOnFluxer(all, forFluxer);
+    // copies of favorites that are gone
+    // (never one Fluxer still lists as a favorite: deleting it would break that favorite)
+    const dropped = Object.entries(stored.hosted ?? {}).filter(([url, h]) => !all.includes(url) && !all.includes(h.url));
+    const hosted = Object.fromEntries(Object.entries(stored.hosted ?? {}).filter(([url]) => all.includes(url)));
+    const onFluxer = all.map(toFluxerUrl);
+    if (JSON.stringify(onFluxer) !== JSON.stringify(Object.keys(fluxerGifs)) || JSON.stringify(all) !== JSON.stringify(stored.gifs) || dropped.length) {
         // The list of this mirroring is only kept once Fluxer has it: it says what Fluxer had
-        const next = { ...stored, gifs: all };
-        await editPrefs(bytes => setField(setFavoriteGifs(bytes, all, discord), PREFS_FIELD, new TextEncoder().encode(JSON.stringify(next))));
+        const next = { ...stored, gifs: all, hosted };
+        const byFluxerUrl = Object.fromEntries(all.map(url => [toFluxerUrl(url), forFluxer[url]]));
+        await editPrefs(bytes => setField(setFavoriteGifs(bytes, onFluxer, byFluxerUrl), PREFS_FIELD, new TextEncoder().encode(JSON.stringify(next))));
         stored.gifs = all;
+        stored.hosted = hosted;
         saveLocal();
+        for (const [, h] of dropped) {
+            Native.request(token, "DELETE", `/users/@me/memes/${h.meme}`).catch(e => logger.error("Could not delete the copy of a favorite GIF on Fluxer", e));
+        }
     }
+    if (!done) logger.info("Fluxer asked to wait; the remaining favorite GIFs are copied later");
 }
 
 /** Discord re-saved its favorites: mirror the change to Fluxer */
@@ -1716,7 +1796,8 @@ let gifCache: [object, object, object] | undefined;
 /** What the GIF picker lists: Discord's favorites, and the Fluxer ones that can't go to Discord in their places. */
 export function withFluxerGifs(discord: Record<string, { order: number; }>) {
     if (!gateOpen) return discord;
-    const only = Object.keys(fluxerGifs).filter(url => !(url in discord) && fluxerOnly(url));
+    // a copy of a Discord favorite is listed as that favorite
+    const only = Object.keys(fluxerGifs).filter(url => toDiscordUrl(url) === url && !(url in discord) && fluxerOnly(url));
     if (!only.length) return discord;
     if (gifCache?.[0] === discord && gifCache[1] === fluxerGifs) return gifCache[2];
     const order = stored.gifs ?? [];
@@ -1773,7 +1854,8 @@ export function sendGifAcross(item: { url?: string; }) {
 }
 
 /** Unfavoriting in the picker: a GIF that is a Fluxer favorite stops being one on Fluxer too. */
-export function unfavoriteGif(url: string) {
+export function unfavoriteGif(discordUrl: string) {
+    const url = toFluxerUrl(discordUrl);
     if (!gateOpen || !(url in fluxerGifs)) return;
     const { [url]: _, ...rest } = fluxerGifs;
     fluxerGifs = rest; // right away, so the picker updates without waiting for Fluxer
@@ -1976,7 +2058,7 @@ export async function start(instance: string, userToken: string) {
         const endpoints = await Native.discover(instance);
         ({ media, staticCdn } = endpoints);
         inviteHost = URL.parse(endpoints.invite)?.host ?? "";
-        groupDmLimit = endpoints.groupDmLimit;
+        ({ groupDmLimit, messageLength, premiumMessageLength } = endpoints);
         webHost = URL.parse(endpoints.webapp)?.host ?? "";
 
         // The page's CSP has to allow the media host (native.ts allows the gateway). A new rule only applies after a restart.

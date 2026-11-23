@@ -96,6 +96,7 @@ export async function discover(_: IpcMainInvokeEvent, instance: string) {
     const res = await fetch(new URL("/.well-known/fluxer", instance));
     if (!res.ok) throw new Error(`Fluxer discovery failed: HTTP ${res.status}`);
     const { endpoints, limits } = await res.json();
+    const rule = (id: string) => limits?.rules?.find((r: any) => r.id === id)?.overrides ?? {};
     // `api` is the web app's endpoint and refuses writes that don't come from the web app's origin
     api = String(endpoints.api_public ?? endpoints.api).replace(/\/+$/, "");
     const found = {
@@ -103,7 +104,10 @@ export async function discover(_: IpcMainInvokeEvent, instance: string) {
         // where invite links and the web app (bot install links) live
         invite: String(endpoints.invite ?? ""), webapp: String(endpoints.webapp ?? endpoints.marketing ?? instance),
         // people in a group DM, you included: the instance's default limit, else Fluxer's documented default
-        groupDmLimit: Number(limits?.rules?.find((r: any) => r.id === "default")?.overrides?.max_group_dm_recipients) || 50
+        groupDmLimit: Number(rule("default").max_group_dm_recipients) || 50,
+        // message length without and with Plutonium, else Fluxer's own defaults
+        messageLength: Number(rule("default").max_message_length) || 2000,
+        premiumMessageLength: Number(rule("premium").max_message_length || rule("default").max_message_length) || 4000
     };
     for (const url of [found.gateway, found.media, found.staticCdn]) fluxerHosts.add(new URL(url).host);
     mediaHosts.add(new URL(found.media).host).add(new URL(found.staticCdn).host);

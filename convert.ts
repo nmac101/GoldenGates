@@ -370,6 +370,13 @@ export const sameFolders = (a: FluxerFolder[], b: FluxerFolder[]) => {
     return key(a) === key(b);
 };
 
+/** A community's notification settings in Discord's form: Fluxer keys the channel overrides by channel, Discord lists them */
+export const guildSettings = (s: any) => ({
+    ...s,
+    channel_overrides: Array.isArray(s.channel_overrides) ? s.channel_overrides
+        : Object.entries<any>(s.channel_overrides ?? {}).map(([channel_id, o]) => ({ channel_id, ...o }))
+});
+
 // ---- Favorite GIFs ----
 // Fluxer: SyncedPreferences.favorite_gifs (25) = { repeated entry (1) { url 1, proxy_url 2, width 3, height 4,
 // map<string, { src 1, proxy_src 2, width 3, height 4 }> media 5, content_type 6 }, ... }, newest first.
