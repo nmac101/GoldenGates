@@ -390,6 +390,14 @@ export default definePlugin({
                     // taken out of the props it passes on, so it can't reach the page as an attribute
                     match: /(?<=hideDiscriminator:\i=!1,)(?=displayNameStylesType:)/,
                     replace: "vcFluxerLogo,"
+        {
+            // Server member list: a bot's logo goes after its APP tag, where the decorators (placed before it) can't reach
+            find: "#{intl::GUILD_OWNER}),children:",
+            replacement: {
+                match: /\(0,\i\.jsx\)\(\i,\{user:(\i)\}\)(?=,\(0,\i\.jsx\)\(\i,\{isOwner:)/,
+                replace: "$&,$self.renderBotLogo($1)"
+            }
+        },
                 },
                 {
                     match: /(?<=\i\.hasUniqueUsername\(\),)(\i)=(\i\?\(0,\i\.jsx\)\(\i,\{user:\i\}\):null)/,
@@ -454,7 +462,8 @@ export default definePlugin({
     } : {},
     // DM list: `user` is missing on group DMs. Discord fades out the last 16px of a row, where a long name pushes
     // the logo; the margin makes the name give way instead.
-    renderMemberListDecorator: ({ user, channel }) => logoFor(channel?.id ?? user?.id, { height: 11, marginRight: 16 }),
+    renderMemberListDecorator: ({ type, user, channel }) => type === "guild" && user?.bot ? null : logoFor(channel?.id ?? user?.id, { height: 11, marginRight: 16 }),
+    renderBotLogo: (user?: { id: string; bot?: boolean; }) => user?.bot ? logoFor(user.id, { height: 11 }) : null,
     renderMessageDecoration: ({ message }) => logoFor(message?.channel_id),
     // Profiles, next to the name. The icons sit in a container with its own (dark) color, so the text color is named.
     renderNicknameIcon: ({ userId }) => logoFor(userId, { color: "var(--text-default)" }),
