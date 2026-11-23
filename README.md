@@ -2,12 +2,13 @@
 
 An [Equicord](https://github.com/Equicord/Equicord) plugin that shows your [Fluxer](https://fluxer.com) DMs, group chats, friends and communities inside Discord. Everything from Fluxer carries a small Fluxer logo: in the DM list, in the friends list and next to message authors.
 
+Desktop only (Discord desktop, Vesktop, Equibop), because Fluxer's API refuses browser requests from discord.com.
+
+
 > [!WARNING]
 > this project was originally supposed to be private, but due to popular demand, it's been made public. expect bugs. they'll be fixed soon enough.
 > 
 > also while were at it, this was mostly made by claude, but everything has been heavily tested by me since i literally use this every day to communicate with my friends across different platforms.
-
-Desktop only (Discord desktop, Vesktop, Equibop), because Fluxer's API refuses browser requests from discord.com.
 
 ## Install
 
