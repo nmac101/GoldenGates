@@ -12,9 +12,9 @@ import { openModal } from "@utils/modal";
 import { Logger } from "@utils/Logger";
 import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findStoreLazy } from "@webpack";
-import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
+import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, memberListId, message, presence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -763,6 +763,7 @@ async function openGate(d: any) {
     }
 
     gateOpen = true;
+    mirrorPresence();
     // Discord's favorite GIFs, which it loads only when asked, for mirroring
     Frecency().loadIfNecessary?.();
     scheduleGifSync();
@@ -951,6 +952,14 @@ let heartbeat: ReturnType<typeof setInterval>;
 let retry: ReturnType<typeof setTimeout>;
 let seq: number | null = null;
 let sessionId: string | null = null;
+let sentPresence = "";
+
+/** Your Discord status, custom status and game, on Fluxer too */
+function mirrorPresence() {
+    if (!gateOpen) return;
+    const p = JSON.stringify(fluxerPresence(SelfPresenceStore.getStatus(), SelfPresenceStore.getActivities()));
+    if (p !== sentPresence && sendFluxer(3, JSON.parse(p))) sentPresence = p;
+}
 
 function closeFluxer() {
     linkRun++;
@@ -974,6 +983,7 @@ function connect(gateway: string) {
     const identify = () => {
         seq = sessionId = null;
         gateOpen = false;
+        sentPresence = ""; // a new session starts with the account's saved presence
         held = [];
         clearVoice();
         send(2, {
@@ -1063,7 +1073,7 @@ export function recipientsFor<T extends { user: { id: string; }; }>(dialog: any,
 let fluxerSelf: { username: string; global_name?: string | null; avatar?: string | null; } | undefined;
 
 /** Whether the place being drawn is Fluxer's: a Fluxer community, or (in DMs) the Fluxer chat that is open */
-const inFluxer = (guildId?: string | null) => gateOpen && (guildId != null ? ids.has(guildId) : ids.has(SelectedChannelStore.getChannelId()));
+export const inFluxer = (guildId?: string | null) => gateOpen && (guildId != null ? ids.has(guildId) : ids.has(SelectedChannelStore.getChannelId()));
 
 /** Whether a message is yours and in a Fluxer chat */
 const mineInFluxer = (userId?: string, channelId?: string) =>
@@ -1394,6 +1404,8 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
         : new URLSearchParams(Object.entries(req.query ?? {}).filter(([, v]) => v != null) as [string, string][]).toString();
     let { body } = req;
     if (path === "/users/@me/channels" && body?.recipients?.length === 1) body = { recipient_id: body.recipients[0] };
+    const reorder = method === "patch" && Array.isArray(body) && path.match(/^\/guilds\/(\d+)\/channels$/)?.[1];
+    if (reorder) body = channelMoves(Object.values(ChannelStore.getMutableGuildChannelsForGuild(reorder)) as any[], body);
     if (path === "/users/@me/relationships") body = { username: body.username, discriminator: body.discriminator };
     // Discord sends and accepts a friend request with PUT, which on Fluxer only accepts one (and blocks). POST does both.
     const befriend = method === "put" && /^\/users\/@me\/relationships\/\d+$/.test(path) && body?.type !== 2;
@@ -2052,6 +2064,7 @@ export async function start(instance: string, userToken: string) {
     if (started || !userToken) return;
     started = true;
     token = userToken;
+    SelfPresenceStore.addChangeListener(mirrorPresence);
 
     try {
         await ready;
@@ -2090,6 +2103,7 @@ export async function start(instance: string, userToken: string) {
 
 export function stop() {
     started = false;
+    SelfPresenceStore.removeChangeListener(mirrorPresence);
     leaveVoice();
     clearVoice();
     closeFluxer();

@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -229,6 +229,15 @@ export default definePlugin({
             }
         },
         {
+            // Channel names (create channel, channel settings): Fluxer allows spaces, capitals and symbols, so in a Fluxer
+            // community they are left as typed instead of turned into Discord's lowercase-with-dashes form
+            find: 'replace(/[\\s-~]+/g,"-")',
+            replacement: {
+                match: /(\i):function\((\i)\)\{(?=return \2\.replace\(\/\[\\s-~\]\+\/g)/,
+                replace: "$&if($self.inFluxer())return $2;"
+            }
+        },
+        {
             // The "add people" dialog of a group DM: only that platform's people, and that platform's size limit
             find: '"PrivateChannelRecipientsInvite"',
             replacement: [
@@ -440,6 +449,7 @@ export default definePlugin({
     },
     fluxerAuthor,
     groupDmLimitFor,
+    inFluxer,
     isFluxerChat,
     maxMessageLength,
     recipientsFor,

@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, setField, shape, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -71,6 +71,7 @@ test("shape fills in what Discord expects on messages", () => {
     assert.deepEqual(m.reactions[0].count_details, { burst: 0, normal: 2 });
     assert.equal(m.reactions[0].me, false);
     assert.deepEqual(m.referenced_message.components, []);
+    assert.deepEqual(shape({ id: "1", author: { id: "2" }, mention_channels: [{ id: "3", name: "general", type: 0 }] }).mention_channels, [], "Fluxer's guild-less channel mentions are dropped");
 
     const [withSticker] = shape([{ id: "4", author: { id: "2" }, stickers: [{ id: "6", name: "hi", animated: true }] }]);
     assert.deepEqual(withSticker.sticker_items, [{ id: "6", name: "hi", format_type: 4 }]);
@@ -83,6 +84,34 @@ test("shape fills in what Discord expects on messages", () => {
     assert.deepEqual(pins.items[0].message.embeds, []);
     assert.deepEqual(shape({ token: null }), { token: null });
     assert.deepEqual(shape({ user: { id: "2" }, user_profile: {}, mutual_guilds: [{ id: "1", nick: null }] }).mutual_guilds, [{ id: "1", nick: null }]);
+});
+
+test("channelMoves turns Discord's positions into the neighbour each moved channel goes after", () => {
+    const cat = { id: "10", type: 4, position: 0 };
+    const a = { id: "1", type: 0, position: 0, parent_id: "10" }, b = { id: "2", type: 0, position: 1, parent_id: "10" };
+    const c = { id: "3", type: 0, position: 2, parent_id: "10" }, v = { id: "4", type: 2, position: 0, parent_id: "10" };
+    const root = { id: "5", type: 0, position: 0 }, cat2 = { id: "11", type: 4, position: 1 };
+    const all = [cat, a, b, c, v, root, cat2];
+    // c dragged to the top: Discord renumbers the whole category
+    assert.deepEqual(channelMoves(all, [{ id: "3", position: 0 }, { id: "1", position: 1 }, { id: "2", position: 2 }]), [
+        { id: "3", preceding_sibling_id: null }, { id: "1", preceding_sibling_id: "3" }, { id: "2", preceding_sibling_id: "1" }
+    ]);
+    // a moved into the other category, keeping lock_permissions
+    assert.deepEqual(channelMoves(all, [{ id: "1", position: 0, parent_id: "11", lock_permissions: true }]),
+        [{ id: "1", parent_id: "11", lock_permissions: true, preceding_sibling_id: null }]);
+    // categories swapped: the first goes after the root channels
+    assert.deepEqual(channelMoves(all, [{ id: "11", position: 0 }, { id: "10", position: 1 }]),
+        [{ id: "11", preceding_sibling_id: "5" }, { id: "10", preceding_sibling_id: "11" }]);
+});
+
+test("fluxerPresence puts the game into the custom status and drops Discord emoji IDs", () => {
+    const custom = { type: 4, state: "brb", emoji: { name: "🍕", id: null } };
+    assert.deepEqual(fluxerPresence("dnd", [custom, { type: 0, name: "Minecraft" }]),
+        { status: "dnd", afk: false, custom_status: { text: "brb · Playing Minecraft", emoji_name: "🍕" } });
+    assert.deepEqual(fluxerPresence("idle", [{ type: 0, name: "Minecraft" }]).custom_status, { text: "Playing Minecraft" });
+    assert.deepEqual(fluxerPresence("online", [{ type: 4, emoji: { name: "pepe", id: "123" } }]).custom_status, null);
+    assert.equal(fluxerPresence("unknown", []).status, "online");
+    assert.equal(fluxerPresence("online", [{ type: 0, name: "x".repeat(200) }]).custom_status.text.length, 128);
 });
 
 test("presence turns a custom status into a type 4 activity", () => {

@@ -58,6 +58,8 @@ const reaction = (r: any) => ({
 
 export const message = (m: any): any => m && {
     components: [], mentions: [], mention_roles: [], attachments: [], embeds: [], ...m,
+    // Fluxer's entries have no guild_id, which makes Discord render them as #unknown-channel; it falls back to ChannelStore
+    mention_channels: [],
     ...(m.reactions && { reactions: m.reactions.map(reaction) }),
     // Discord's sticker formats: 1 PNG, 4 GIF
     ...(m.stickers && { sticker_items: m.stickers.map((s: any) => ({ id: s.id, name: s.name, format_type: s.animated ? 4 : 1 })) }),
@@ -95,6 +97,23 @@ export function rawPresence(p: any) {
     };
 }
 
+/**
+ * Your Discord presence as a Fluxer Presence Update. Fluxer has no activities, only a custom status, so a game you play
+ * joins its text.
+ */
+export function fluxerPresence(status: string, activities: any[]) {
+    const custom = activities.find(a => a.type === 4);
+    const game = activities.find(a => a.type === 0); // Playing
+    const text = [custom?.state, game?.name && `Playing ${game.name}`].filter(Boolean).join(" · ").slice(0, 128);
+    // a Discord emoji ID means nothing on Fluxer, so only a Unicode emoji goes
+    const emoji = custom?.emoji && !custom.emoji.id ? custom.emoji.name : null;
+    return {
+        status: ["online", "idle", "dnd", "invisible"].includes(status) ? status : "online",
+        afk: false,
+        custom_status: text || emoji ? { ...(text && { text }), ...(emoji && { emoji_name: emoji }) } : null
+    };
+}
+
 /** The same presence in the shape of Discord's PRESENCE_UPDATES action. */
 export function presence(p: any) {
     const raw = rawPresence(p);
@@ -129,6 +148,28 @@ export const sticker = (s: any, guildId: string) => ({
 });
 export const member = (m: any) => m && { flags: 0, pending: false, ...m };
 export const guildChannel = (c: any) => isShown(c) ? { flags: 0, ...c } : null;
+
+/**
+ * Discord's channel reorder (absolute positions) as Fluxer's, which applies entries one by one and reads `position` as
+ * an index among siblings. Each moved channel is placed after its neighbour in the order Discord wants instead.
+ */
+export function channelMoves(channels: { id: string; type: number; position: number; parent_id?: string | null; }[], moves: any[]) {
+    const moved = new Map(moves.map(m => [m.id, m]));
+    // the order Discord shows among siblings: text, then voice and stage, then (at the root) categories
+    const rank = (c: any) => c.type === 4 ? 2 : c.type === 2 || c.type === 13 ? 1 : 0;
+    const groups = new Map<string | null, any[]>();
+    for (const c of channels.map(c => ({ ...c, ...moved.get(c.id) }))) {
+        const parent = c.type === 4 ? null : c.parent_id ?? null;
+        groups.set(parent, [...groups.get(parent) ?? [], c]);
+    }
+    return [...groups.values()].flatMap(group => group
+        .sort((a, b) => rank(a) - rank(b) || a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
+        .flatMap((c, i) => {
+            if (!moved.has(c.id)) return [];
+            const { position, ...rest } = moved.get(c.id);
+            return [{ ...rest, preceding_sibling_id: group[i - 1]?.id ?? null }];
+        }));
+}
 
 /** The properties of a guild, without its lists. Also what Discord's GUILD_UPDATE carries. */
 export function guildProperties(g: any) {
