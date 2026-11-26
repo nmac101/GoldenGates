@@ -12,7 +12,7 @@ import { openModal } from "@utils/modal";
 import { Logger } from "@utils/Logger";
 import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findStoreLazy } from "@webpack";
-import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
+import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
 import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
@@ -413,11 +413,13 @@ function onGuildEvent(t: string, raw: any): boolean {
                 })
             });
             break;
+        // Dispatched, not received: Discord's handler only collects presences, for its gateway loop to hand on before
+        // its next event, and that loop never sees Fluxer's events
         case "PRESENCE_UPDATE":
-            receive(t, rawPresence(d));
+            dispatch("PRESENCE_UPDATES", { updates: [{ ...presence(d), guildId }] });
             break;
         case "PRESENCE_UPDATE_BULK":
-            for (const p of d.presences ?? []) receive("PRESENCE_UPDATE", rawPresence({ guild_id: guildId, ...p }));
+            dispatch("PRESENCE_UPDATES", { updates: (d.presences ?? []).map((p: any) => ({ ...presence(p), guildId })) });
             break;
         case "PASSIVE_UPDATES":
             receive("PASSIVE_UPDATE_V2", { guild_id: guildId, updated_channels: d.channels, updated_members: [], updated_voice_states: [], removed_voice_states: [] });
@@ -861,7 +863,11 @@ function onReady(d: any) {
     // Members in READY carry only the ID of their user as well
     const joined = (d.guilds ?? []).filter((g: any) => !g.unavailable);
     logger.info(`Connected to Fluxer: ${dms.length} DMs, ${rels.length} relationships, ${joined.length} communities`);
-    for (const id of [...guilds.keys()]) if (!joined.some((g: any) => g.id === id)) removeGuild(id);
+    // Only the ones you left go. An unavailable one (a Fluxer outage) stays until its Guild Create, as a mid-session
+    // Guild Delete with `unavailable` does; taking it out made it vanish from the server list and look left.
+    for (const id of [...guilds.keys()]) if (!d.guilds?.some((g: any) => g.id === id)) removeGuild(id);
+    const unavailable = (d.guilds ?? []).length - joined.length;
+    if (unavailable) logger.info(`${unavailable} communities are unavailable on Fluxer for now`);
     for (const g of joined) addGuild({ ...g, members: g.members?.map((m: any) => ({ ...m, user: users.get(m.user?.id) ?? m.user })) });
 }
 
@@ -1239,7 +1245,15 @@ const inviteToDiscord = (i: any) => {
     return { ...i, approximate_member_count: i.member_count, approximate_presence_count: i.presence_count };
 };
 
-/** A link click: true when it was a Fluxer invite or bot install link, opened in Discord */
+/**
+ * The link Discord copies for a channel or message: a Fluxer one points at Fluxer's web app, which uses the same paths.
+ * A discord.com link would be no use to anyone on Fluxer, and Discord's chats refuse it for naming a Fluxer ID.
+ */
+export function channelLink(link: string, channelId: string) {
+    return isFluxerChat(channelId) && webHost ? link.replace(/^https?:\/\/[^/]+/, `https://${webHost}`) : link;
+}
+
+/** A link click: true when it was a Fluxer invite, message, channel or bot install link, opened in Discord */
 export function openFluxerLink(href: string, event?: MouseEvent) {
     if (!gateOpen || typeof href !== "string") return false;
     const code = fluxerInviteCode(href);
@@ -1249,7 +1263,15 @@ export function openFluxerLink(href: string, event?: MouseEvent) {
         return true;
     }
     const url = URL.parse(href);
-    if (!url || url.host !== webHost || !url.pathname.startsWith("/oauth2/authorize")) return false;
+    if (!url || url.host !== webHost) return false;
+    // a message or channel link, as copied above
+    const channelId = url.pathname.match(/^\/channels\/(?:@me|\d+)\/(\d+)(?:\/\d+)?\/?$/)?.[1];
+    if (channelId && isFluxerChat(channelId)) {
+        event?.preventDefault();
+        NavigationRouter.transitionTo(url.pathname);
+        return true;
+    }
+    if (!url.pathname.startsWith("/oauth2/authorize")) return false;
     const q = url.searchParams, clientId = q.get("client_id");
     if (!clientId || !/^\d{15,}$/.test(clientId)) return false;
     event?.preventDefault();

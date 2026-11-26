@@ -36,6 +36,7 @@ This list is what the code handles. It has not been run against a live Discord a
 - Group DMs: the "add people" dialog only lists people of the group's platform (for a new group, the platform of the first person picked), with that platform's size limit (50 on Fluxer by default)
 - Message length: in a Fluxer chat, the chat bar, character counter and "message too long" check use the instance's limit (2000, or 4000 with Plutonium, on Fluxer by default)
 - Fluxer invites: fluxer.gg links get Discord's invite card and open its invite dialog, and invites made for a Fluxer community link to fluxer.gg
+- Message and channel links: copying one in a Fluxer chat gives a link to Fluxer's web app, and clicking such a link opens it in Discord
 - Fluxer bot install links (fluxer.com/oauth2/authorize?...) open Discord's "add app" dialog, listing the Fluxer communities you can add bots to
 - Forwarding between platforms: neither can point at the other's messages, so a forward to the other platform is sent as a new message, the text quoted under a "Forwarded from" line and the files uploaded again
 - Emoji and stickers across platforms, the way FakeNitro does it: in a Fluxer chat, Discord ones (and other Fluxer communities' ones without Plutonium) go as links to their image; in a Discord chat, Fluxer ones are uploaded as images, since a link would name their Fluxer ID. With FakeNitro on, its settings decide whether, at what size and with which link style

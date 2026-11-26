@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -279,7 +279,23 @@ export default definePlugin({
             }
         },
         {
-            // Clicking a link: Fluxer invites and bot install links open in Discord
+            // Copying a message or channel link: a Fluxer one points at Fluxer (the message hover bar and channel menu)
+            find: "?summaryId=${",
+            replacement: {
+                match: /(?<=function \i\(\i,(\i),\i,\i\)\{let \i=null==\i\?"":`\?summaryId=\$\{\i\}`;return)(`.+?`)/,
+                replace: " $self.channelLink($2,$1)" // `return` is followed by the backtick, without a space
+            }
+        },
+        {
+            // the same in the message's context menu, which builds its own
+            find: /location\.host\}\$\{\i\.\i\.CHANNEL\(\i\.guild_id,/,
+            replacement: {
+                match: /`\$\{location\.protocol\}\/\/\$\{[^}]+\}\$\{\i\.\i\.CHANNEL\((\i)\.guild_id,\1\.id,\i\.id\)\}`/,
+                replace: "$self.channelLink($&,$1.id)"
+            }
+        },
+        {
+            // Clicking a link: Fluxer invites, message links and bot install links open in Discord
             find: "trackAnnouncementMessageLinkClicked({",
             replacement: {
                 match: /function (\i\(\i,\i\)\{)(?=.{0,150}trusted:)/,
@@ -456,6 +472,7 @@ export default definePlugin({
     fluxerInviteCode,
     inviteHostFor,
     openFluxerLink,
+    channelLink,
     withPlutonium,
     sendGifAcross,
     useGifs: () => React.useSyncExternalStore(subscribeGifs, gifSnapshot),
