@@ -69,6 +69,39 @@ export const message = (m: any): any => m && {
     ...(m.message_snapshots && { message_snapshots: m.message_snapshots.map((s: any) => ({ message: message({ type: 0, ...(s.message ?? s) }) })) })
 };
 
+// Discord's search filters that Fluxer takes as lists. A value starting with "-" excludes (exclude_<name>).
+const SEARCH_LISTS: Record<string, string> = {
+    author_id: "author_id", author_type: "author_type", mentions: "mentions", has: "has", channel_id: "channel_ids", embed_type: "embed_type",
+    embed_provider: "embed_provider", link_hostname: "link_hostname", attachment_filename: "attachment_filename", attachment_extension: "attachment_extension"
+};
+
+/** Discord's message search query (GET .../messages/search) as the body of Fluxer's POST /search/messages. */
+export function searchQuery(scope: "guilds" | "channels", id: string, query: URLSearchParams) {
+    const body: any = { [scope === "guilds" ? "context_guild_id" : "context_channel_id"]: id, hits_per_page: 25 };
+    for (const [key, value] of query) {
+        const list = SEARCH_LISTS[key];
+        if (list) {
+            const [name, v] = value.startsWith("-") ? [`exclude_${key}`, value.slice(1)] : [list, value];
+            (body[name] ??= []).push(v);
+        } else if (["content", "min_id", "max_id", "sort_by", "sort_order"].includes(key)) body[key] = value;
+        else if (["include_nsfw", "pinned", "mention_everyone"].includes(key)) body[key] = value === "true";
+    }
+    const limit = Math.min(Math.max(Number(query.get("limit")) || 25, 1), 25);
+    body.hits_per_page = limit;
+    body.page = Math.min(Math.floor((Number(query.get("offset")) || 0) / limit) + 1, 400);
+    return body;
+}
+
+/** Fluxer's search result (already fixed) in Discord's shape, or Discord's 202 "not indexed yet" for Fluxer's indexing object. */
+export const searchResult = (b: any) => b?.indexing
+    ? { status: 202, body: { message: "Index not yet available. Try again later", code: 110000, documents_indexed: 0, retry_after: 2 } }
+    : {
+        status: 200, body: {
+            total_results: b.total ?? 0, messages: (b.messages ?? []).map((m: any) => [{ ...message(m), hit: true }]),
+            threads: b.threads ?? [], members: b.members ?? [], doing_deep_historical_index: false, analytics_id: ""
+        }
+    };
+
 /** Gives an already fixed REST response body the fields Discord expects. */
 export const shape = (b: any): any =>
     Array.isArray(b) ? b.map(shape)

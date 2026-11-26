@@ -14,7 +14,7 @@ import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findStoreLazy } from "@webpack";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -1403,6 +1403,16 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     const query = typeof req.query === "string" ? req.query
         : new URLSearchParams(Object.entries(req.query ?? {}).filter(([, v]) => v != null) as [string, string][]).toString();
     let { body } = req;
+    // Discord searches with GET .../messages/search, Fluxer with one POST for guilds and channels alike
+    const search = method === "get" && path.match(/^\/(guilds|channels)\/(\d+)\/messages\/search(?:\?(.*))?$/);
+    if (search) {
+        // a list filter (author_id, has, ...) counts once per item
+        const filters = new URLSearchParams(search[3]);
+        for (const [k, v] of typeof req.query === "string" ? new URLSearchParams(req.query) : Object.entries(req.query ?? {})) {
+            for (const x of [v].flat()) if (x != null) filters.append(k, String(x));
+        }
+        body = searchQuery(search[1] as "guilds" | "channels", search[2], filters);
+    }
     if (path === "/users/@me/channels" && body?.recipients?.length === 1) body = { recipient_id: body.recipients[0] };
     const reorder = method === "patch" && Array.isArray(body) && path.match(/^\/guilds\/(\d+)\/channels$/)?.[1];
     if (reorder) body = channelMoves(Object.values(ChannelStore.getMutableGuildChannelsForGuild(reorder)) as any[], body);
@@ -1465,8 +1475,8 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     try {
         const { status, text } = await Native.request(
             token,
-            befriend ? "POST" : method === "del" ? "DELETE" : method.toUpperCase(),
-            query ? `${path}?${query}` : path,
+            befriend || search ? "POST" : method === "del" ? "DELETE" : method.toUpperCase(),
+            search ? "/search/messages" : query ? `${path}?${query}` : path,
             body == null ? undefined : toFluxer(JSON.stringify(body)),
             files
         );
@@ -1479,6 +1489,7 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
         const converted = ownProfile ? convert(data, { self: "", mine: me(), isDiscord: () => false }) : fix(data);
         const ok = status >= 200 && status < 300;
         res = { ok, status, headers: {}, body: ok ? shape(converted) : discordError(converted), text };
+        if (ok && search) Object.assign(res, searchResult(converted));
         const finish = res.ok && RESPONSES.find(([route]) => route.test(path))?.[1];
         if (finish) res.body = Array.isArray(res.body) ? res.body.map(x => finish(x, path)) : res.body && finish(res.body, path);
     } catch (err) {

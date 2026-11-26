@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -84,6 +84,20 @@ test("shape fills in what Discord expects on messages", () => {
     assert.deepEqual(pins.items[0].message.embeds, []);
     assert.deepEqual(shape({ token: null }), { token: null });
     assert.deepEqual(shape({ user: { id: "2" }, user_profile: {}, mutual_guilds: [{ id: "1", nick: null }] }).mutual_guilds, [{ id: "1", nick: null }]);
+});
+
+test("message search goes to Fluxer's form and comes back in Discord's", () => {
+    const q = new URLSearchParams("content=hi&author_id=5&author_id=6&has=image&has=-link&channel_id=7&pinned=true&sort_by=timestamp&offset=50");
+    assert.deepEqual(searchQuery("guilds", "1", q), {
+        context_guild_id: "1", hits_per_page: 25, page: 3, content: "hi", author_id: ["5", "6"], has: ["image"], exclude_has: ["link"],
+        channel_ids: ["7"], pinned: true, sort_by: "timestamp"
+    });
+    assert.equal(searchQuery("channels", "2", new URLSearchParams()).context_channel_id, "2");
+    const { status, body } = searchResult({ total: 1, messages: [{ id: "3", author: { id: "2" } }] });
+    assert.equal(status, 200);
+    assert.equal(body.total_results, 1);
+    assert.deepEqual(body.messages[0][0].embeds, []);
+    assert.equal(searchResult({ indexing: true }).status, 202);
 });
 
 test("channelMoves turns Discord's positions into the neighbour each moved channel goes after", () => {

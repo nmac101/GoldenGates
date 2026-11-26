@@ -31,6 +31,7 @@ This list is what the code handles. It has not been run against a live Discord a
 - DMs and group chats in the DM list, with your pinned DMs on top: reading, sending, file uploads, editing, deleting, replies, reactions, pins, typing, read state, closing a DM
 - Voice calls in DMs and group chats, and voice channels in communities, with Discord's own call screens: ringing and being rung, accepting and declining, muting and deafening, who is speaking. Calls with encrypted media work (Fluxer's server hands out the key). The microphone and its echo cancellation, noise suppression and gain control follow Discord's voice settings
 - Communities as servers in the server list, in the folders and order you have on Fluxer: channels, threads and forums, roles and permissions, messages, the member list, emoji, unread state
+- Message search in Fluxer communities, channels and DMs, with Discord's search bar and its filters (from, mentions, has, in, pinned, before/after, sorting)
 - Personal Notes, as a link below Friends
 - Group DMs: the "add people" dialog only lists people of the group's platform (for a new group, the platform of the first person picked), with that platform's size limit (50 on Fluxer by default)
 - Message length: in a Fluxer chat, the chat bar, character counter and "message too long" check use the instance's limit (2000, or 4000 with Plutonium, on Fluxer by default)
