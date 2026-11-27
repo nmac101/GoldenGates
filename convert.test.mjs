@@ -307,7 +307,7 @@ test("Fluxer errors are given Discord's shape", () => {
     assert.equal(discordError(null), null);
 });
 
-const { decryptFrame, encode, encryptFrame, frameKey, voiceUrl } = await import("./voice.ts");
+const { clearBytes, decryptFrame, encode, encryptFrame, frameKey, voiceUrl } = await import("./voice.ts");
 
 test("encode writes protobuf that the reader reads back", () => {
     // LiveKit's SignalRequest with a trickle: { candidateInit: "c", target: SUBSCRIBER }
@@ -337,6 +337,40 @@ test("an audio frame is encrypted the way LiveKit's apps expect and decrypted ag
     assert.equal(await decryptFrame(key, frame.buffer, new Uint8Array()), null, "not encrypted");
     // the server's own silence: passed on without its marker
     assert.deepEqual(new Uint8Array(await decryptFrame(key, Uint8Array.from([0xf8, 0xff, 0xfe, 9, 9]).buffer, Uint8Array.from([9, 9]))), Uint8Array.from([0xf8, 0xff, 0xfe]));
+});
+
+test("video frames keep the bytes LiveKit leaves readable for their codec", async () => {
+    const key = await frameKey("room key");
+    assert.deepEqual(clearBytes(new Uint8Array(4), undefined), [1, false]);
+    assert.deepEqual(clearBytes(new Uint8Array(20), "key", "video/VP8"), [10, false]);
+    assert.deepEqual(clearBytes(new Uint8Array(20), "delta", "video/VP8"), [3, false]);
+    assert.deepEqual(clearBytes(new Uint8Array(20), "delta", "video/VP9"), [0, false]);
+    assert.equal(clearBytes(new Uint8Array(20), "key", "video/AV1"), null);
+
+    // VP8 key frame: the first 10 bytes stay as they are
+    const vp8 = Uint8Array.from({ length: 30 }, (_, i) => i);
+    const sealed = new Uint8Array(await encryptFrame(key, vp8.buffer, 1, 90000, 0, "key", "video/VP8"));
+    assert.deepEqual([...sealed.subarray(0, 10)], [...vp8.subarray(0, 10)]);
+    assert.deepEqual(new Uint8Array(await decryptFrame(key, sealed.buffer, new Uint8Array(), "key", "video/VP8")), vp8);
+
+    // H.264 as LiveKit sends it: SPS, then an IDR slice whose first 2 bytes stay readable, the rest escaped after encryption
+    const sps = [0, 0, 0, 1, 0x67, 1, 2], slice = [0, 0, 1, 0x65, 0x88];
+    const body = Uint8Array.from([0, 0, 0, 0, 1, 2, 3, 0, 0, 2]);
+    const header = Uint8Array.from([...sps, ...slice]);
+    const plain = Uint8Array.from([...header, ...body]);
+    assert.deepEqual(clearBytes(plain, "key", "video/H264"), [header.length, true]);
+    assert.equal(await encryptFrame(key, plain.buffer, 1, 90000, 0, "key", "video/H264"), null, "H.264 would need escaping");
+    const iv = Uint8Array.from({ length: 12 }, (_, i) => i < 4 ? 0 : i); // zeros, so that there is something to escape
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: header }, key, body));
+    const rest = [...cipher, ...iv, 12, 0], escaped = [];
+    for (let i = 0, zeros = 0; i < rest.length; i++) {
+        if (rest[i] <= 3 && zeros >= 2) escaped.push(3), zeros = 0;
+        escaped.push(rest[i]);
+        zeros = rest[i] === 0 ? zeros + 1 : 0;
+    }
+    assert.ok(escaped.length > rest.length);
+    const frame = Uint8Array.from([...header, ...escaped]);
+    assert.deepEqual(new Uint8Array(await decryptFrame(key, frame.buffer, new Uint8Array(), "key", "video/H264")), plain);
 });
 
 test("guildSettings lists the channel overrides Fluxer keys by channel", () => {

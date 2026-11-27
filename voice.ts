@@ -5,8 +5,8 @@
  */
 
 // The media of a Fluxer call. Fluxer's voice servers run LiveKit: a websocket carries protobuf messages that set up
-// two WebRTC connections, one that sends the microphone and one that receives everyone else's audio.
-// shortcut: audio only, and a lost connection ends the call instead of reconnecting; add video and LiveKit's
+// two WebRTC connections, one that sends the microphone and a screen share, and one that receives everyone else's.
+// shortcut: no cameras, and a lost connection ends the call instead of reconnecting; add them and LiveKit's
 // resume (reconnect=1) if they are missed
 // No Discord imports, so `node --test` can run the parts that need no browser.
 
@@ -43,9 +43,9 @@ export function voiceUrl(endpoint: string, token: string) {
 }
 
 // ---- Encrypted media ----
-// A channel with encrypted media gives everyone in it the same room key. Each audio frame is then encrypted the way
-// LiveKit's apps do it: the first byte (Opus's own header) stays readable and is authenticated, and the frame ends
-// with the IV, the IV's length and the number of the key.
+// A channel with encrypted media gives everyone in it the same room key. Each frame is then encrypted the way LiveKit's
+// apps do it: the first bytes (the codec's own header) stay readable and are authenticated, and the frame ends with
+// the IV, the IV's length and the number of the key.
 
 const IV_LENGTH = 12, TAG_LENGTH = 16;
 
@@ -56,40 +56,105 @@ export const frameKey = async (roomKey: string) => crypto.subtle.deriveKey(
     { name: "AES-GCM", length: 128 }, false, ["encrypt", "decrypt"]
 );
 
-/** `count` is the number of frames sent before this one, which keeps the IVs of one sender apart */
-export async function encryptFrame(key: CryptoKey, data: ArrayBuffer, ssrc: number, timestamp: number, count: number) {
+/** Where each H.264 or H.265 unit of a frame starts, after its start code; throws for a frame that isn't made of them */
+function units(data: Uint8Array) {
+    const found: number[] = [];
+    let start = 0, pos = 0;
+    const end = data.length - 3;
+    while (pos < end) {
+        while (pos < end && !(data[pos] === 0 && data[pos + 1] === 0 && (data[pos + 2] === 1 || pos < end - 1 && data[pos + 2] === 0 && data[pos + 3] === 1))) pos++;
+        if (pos >= end) pos = data.length;
+        let last = pos;
+        while (last > start && data[last - 1] === 0) last--;
+        if (start === 0) {
+            if (last !== 0) throw new TypeError("not a stream of units");
+        } else found.push(start);
+        start = pos = pos + (data[pos + 2] === 0 ? 4 : 3);
+    }
+    return found;
+}
+
+const isSlice = (codec: string, b: number) => codec === "h265" ? (b >> 1 & 63) <= 9 || (b >> 1 & 63) >= 16 && (b >> 1 & 63) <= 21 : (b & 31) === 1 || (b & 31) === 5;
+
+/**
+ * How many bytes at the start of a frame LiveKit leaves readable, and whether the rest is escaped the way H.264 escapes
+ * its units. `type` is a video frame's ("key", "delta"), none for audio. null: LiveKit can't encrypt that codec (AV1).
+ */
+export function clearBytes(data: Uint8Array, type?: string, mime = ""): [bytes: number, escaped: boolean] | null {
+    if (!type) return [1, false]; // Opus's header byte
+    const codec = mime.split("/")[1]?.toLowerCase() ?? "";
+    if (codec === "av1") return null;
+    if (codec === "vp9") return [0, false];
+    if (codec !== "vp8") {
+        try {
+            const found = units(data);
+            const known = codec === "h264" || codec === "h265" ? codec : found.some(i => isSlice("h264", data[i])) ? "h264" : found.some(i => isSlice("h265", data[i])) ? "h265" : "";
+            const slice = known && found.find(i => isSlice(known, data[i]));
+            if (slice != null && slice !== "") return [slice + 2, true];
+        } catch { } // as VP8, as LiveKit does
+    }
+    return [type === "key" ? 10 : 3, false];
+}
+
+/** Takes out the bytes H.264 puts in so that a unit's data never looks like a start code */
+function unescape(data: Uint8Array) {
+    const out: number[] = [];
+    for (let i = 0; i < data.length;) {
+        if (data.length - i >= 3 && !data[i] && !data[i + 1] && data[i + 2] === 3) {
+            out.push(0, 0);
+            i += 3;
+        } else out.push(data[i++]);
+    }
+    return Uint8Array.from(out);
+}
+
+/** `count` is the number of frames sent before this one, which keeps the IVs of one sender apart. null: dropped. */
+export async function encryptFrame(key: CryptoKey, data: ArrayBuffer, ssrc: number, timestamp: number, count: number, type?: string, mime?: string) {
     if (!data.byteLength) return data;
+    const clear = clearBytes(new Uint8Array(data), type, mime);
+    // shortcut: no escaping of the ciphertext, so only VP8 video, which is all this sends
+    if (!clear || clear[1]) return null;
     const iv = new DataView(new ArrayBuffer(IV_LENGTH));
     iv.setUint32(0, ssrc);
     iv.setUint32(4, timestamp);
     iv.setUint32(8, timestamp - count % 0xffff);
-    const header = new Uint8Array(data, 0, 1);
-    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: header }, key, new Uint8Array(data, 1)));
-    const out = new Uint8Array(1 + cipher.length + IV_LENGTH + 2);
+    const header = new Uint8Array(data, 0, Math.min(clear[0], data.byteLength));
+    const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: header }, key, new Uint8Array(data, header.length)));
+    const out = new Uint8Array(header.length + cipher.length + IV_LENGTH + 2);
     out.set(header);
-    out.set(cipher, 1);
-    out.set(new Uint8Array(iv.buffer), 1 + cipher.length);
+    out.set(cipher, header.length);
+    out.set(new Uint8Array(iv.buffer), header.length + cipher.length);
     out.set([IV_LENGTH, 0], out.length - 2);
     return out.buffer;
 }
 
 /** The frame as it was before encryption, or null when it can't be decrypted. `silence` marks frames the server made. */
-export async function decryptFrame(key: CryptoKey, data: ArrayBuffer, silence: Uint8Array) {
-    const bytes = new Uint8Array(data);
+export async function decryptFrame(key: CryptoKey, data: ArrayBuffer, silence: Uint8Array, type?: string, mime?: string) {
+    let bytes = new Uint8Array(data);
     if (!bytes.length) return data;
     // While a sender is muted the server sends silence of its own, unencrypted and ending in a marker
     const marker = bytes.length - silence.length;
     if (silence.length && marker >= 0 && silence.every((b, i) => bytes[marker + i] === b)) return data.slice(0, marker);
+    const clear = clearBytes(bytes, type, mime);
+    if (!clear) return null;
+    const [length, escaped] = clear;
+    const header = bytes.subarray(0, length);
+    if (escaped) {
+        const rest = unescape(bytes.subarray(length));
+        bytes = new Uint8Array(length + rest.length);
+        bytes.set(header);
+        bytes.set(rest, length);
+    }
     const ivStart = bytes.length - 2 - IV_LENGTH;
-    if (bytes[bytes.length - 2] !== IV_LENGTH || ivStart < 1 + TAG_LENGTH) return null;
+    if (bytes[bytes.length - 2] !== IV_LENGTH || ivStart < length + TAG_LENGTH) return null;
     try {
         const plain = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: bytes.subarray(ivStart, ivStart + IV_LENGTH), additionalData: bytes.subarray(0, 1) },
-            key, bytes.subarray(1, ivStart)
+            { name: "AES-GCM", iv: bytes.subarray(ivStart, ivStart + IV_LENGTH), additionalData: bytes.subarray(0, length) },
+            key, bytes.subarray(length, ivStart)
         );
-        const out = new Uint8Array(1 + plain.byteLength);
-        out[0] = bytes[0];
-        out.set(new Uint8Array(plain), 1);
+        const out = new Uint8Array(length + plain.byteLength);
+        out.set(bytes.subarray(0, length));
+        out.set(new Uint8Array(plain), length);
         return out.buffer;
     } catch {
         return null; // another key, or damaged
@@ -109,12 +174,16 @@ export interface VoiceOptions {
     onConnected(): void;
     /** `identity` is LiveKit's name for a connection, which Fluxer makes `user_{user ID}_{connection ID}` */
     onSpeaking(identity: string, speaking: boolean): void;
+    /** The screen share of a connection that is watched arrived (its video), or went (null) */
+    onVideo(identity: string, video: MediaStream | null): void;
     /** The connection ended by itself, with the reason */
     onClosed(reason: string): void;
 }
 
-// LiveKit's SignalTarget
+// LiveKit's SignalTarget, TrackType and TrackSource
 const PUBLISHER = 0, SUBSCRIBER = 1;
+const AUDIO = 0, VIDEO = 1;
+const MICROPHONE = 2, SCREEN_SHARE = 3, SCREEN_SHARE_AUDIO = 4;
 
 /** Joins the room of a websocket opened on `voiceUrl`. */
 export function connectVoice(ws: WebSocket, o: VoiceOptions) {
@@ -123,17 +192,22 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     // a rejected key is reported where it is used
     key?.catch(() => { });
     const participants = new Map<string, string>(); // LiveKit's participant ID -> identity
+    const tracks = new Map<string, { participant: string; identity: string; type: number; source: number; }>();
     const encrypted = new Set<string>(); // the tracks that are sent encrypted
-    const wanted = new Set<string>();
+    const wanted = new Set<string>(); // the tracks subscribed to
+    const watched = new Set<string>(); // the identities whose screen share is wanted
+    const published = new Map<string, (trackId: string) => void>(); // by the client's ID of a track announced
     const audios = new Set<HTMLAudioElement>();
     let peers: Record<number, ReturnType<typeof peer>> = {};
     let mic: MediaStreamTrack | undefined;
     let micId = "";
+    let screen: { track: MediaStreamTrack; sender?: RTCRtpSender; } | undefined;
     let { mute, deaf } = o;
     let silence: Uint8Array = new Uint8Array();
     let ownId = "";
     let ping: ReturnType<typeof setInterval>;
     let closed = false, connected = false;
+    let offering = false, offerAgain = false;
 
     const send = (fields: Field[]) => ws.readyState === WebSocket.OPEN && ws.send(encode(fields) as Uint8Array<ArrayBuffer>);
 
@@ -145,6 +219,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         ws.close();
         for (const p of Object.values(peers)) p.pc.close();
         mic?.stop();
+        screen?.track.stop();
         for (const audio of audios) audio.srcObject = null;
     }
 
@@ -170,6 +245,15 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         })).pipeTo(writable).catch(() => { }); // ends with the connection
     }
 
+    /** Encrypts what a sender sends, when the channel's media is encrypted */
+    function encryptSent(sender: RTCRtpSender) {
+        if (!key) return;
+        let count = Math.floor(Math.random() * 0xffff);
+        transform(sender, (frame, k) => o.encrypt
+            ? encryptFrame(k, frame.data, frame.getMetadata().synchronizationSource ?? 0, frame.timestamp, count++, frame.type, frame.getMetadata().mimeType)
+            : frame.data);
+    }
+
     function peer(target: number, iceServers: RTCIceServer[]) {
         // With encodedInsertableStreams, media only flows through transform()
         const pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle", ...(key && { encodedInsertableStreams: true }) } as RTCConfiguration);
@@ -193,26 +277,75 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         };
     }
 
-    /** A participant as the server describes it: who it is, and which audio it sends */
+    /** Offers what is sent now. One offer at a time: a change while one is out is offered once it is answered. */
+    async function negotiate() {
+        if (offering) return void (offerAgain = true);
+        offering = true;
+        const { pc } = peers[PUBLISHER];
+        await pc.setLocalDescription(await pc.createOffer());
+        send([[1, [[1, "offer"], [2, pc.localDescription!.sdp]]]]);
+    }
+
+    /** Announces a track (AddTrack) and gives the server's ID for it, once the server took it (TrackPublished) */
+    function announce(cid: string, fields: Field[]) {
+        return new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(() => {
+                published.delete(cid);
+                reject(new Error("the voice server didn't take it"));
+            }, 10000);
+            published.set(cid, id => {
+                clearTimeout(timer);
+                resolve(id);
+            });
+            send([[4, [[1, cid], ...fields, [14, key && o.encrypt ? 1 : 0]]]]); // encryption 1: GCM
+        });
+    }
+
+    /** Subscribes to what is wanted of a participant's tracks: its audio, and its screen share while it is watched */
+    function subscribe(id: string) {
+        const on: string[] = [], off: string[] = [];
+        for (const [trackId, t] of tracks) {
+            if (t.participant !== id) continue;
+            const want = t.source === SCREEN_SHARE || t.source === SCREEN_SHARE_AUDIO ? watched.has(t.identity) : t.type === AUDIO;
+            if (want === wanted.has(trackId)) continue;
+            if (want) {
+                wanted.add(trackId);
+                on.push(trackId);
+            } else {
+                wanted.delete(trackId);
+                off.push(trackId);
+                if (t.type === VIDEO) o.onVideo(t.identity, null);
+            }
+        }
+        for (const [list, yes] of [[on, true], [off, false]] as const) {
+            if (list.length) send([[6, [...list.map((t): Field => [1, t]), [2, yes], [3, [[1, id], ...list.map((t): Field => [2, t])]]]]]);
+        }
+    }
+
+    /** A participant as the server describes it: who it is, and which tracks it sends */
     function participant(p: Uint8Array) {
         const id = text(getField(p, 1)), identity = text(getField(p, 2));
-        if (getVarint(p, 3) === 3) { // disconnected
+        const gone = getVarint(p, 3) === 3; // disconnected
+        const listed = new Set<string>();
+        for (const track of gone || id === ownId ? [] : getFields(p, 4)) {
+            const trackId = text(getField(track, 1));
+            listed.add(trackId);
+            tracks.set(trackId, { participant: id, identity, type: getVarint(track, 2), source: getVarint(track, 9) });
+            if (getVarint(track, 16)) encrypted.add(trackId);
+            else encrypted.delete(trackId);
+        }
+        // the tracks it stopped sending
+        for (const [trackId, t] of tracks) {
+            if (t.participant !== id || listed.has(trackId)) continue;
+            tracks.delete(trackId);
+            if (wanted.delete(trackId) && t.type === VIDEO) o.onVideo(identity, null);
+        }
+        if (gone) {
             participants.delete(id);
             return o.onSpeaking(identity, false);
         }
         participants.set(id, identity);
-        if (id === ownId) return;
-        const fresh: string[] = [];
-        for (const track of getFields(p, 4)) {
-            const trackId = text(getField(track, 1));
-            if (getVarint(track, 16)) encrypted.add(trackId);
-            else encrypted.delete(trackId);
-            if (getVarint(track, 2) !== 0 || wanted.has(trackId)) continue; // not audio, or asked for already
-            wanted.add(trackId);
-            fresh.push(trackId);
-        }
-        // Subscribe
-        if (fresh.length) send([[6, [...fresh.map((t): Field => [1, t]), [2, true], [3, [[1, id], ...fresh.map((t): Field => [2, t])]]]]]);
+        if (id !== ownId) subscribe(id);
     }
 
     function join(m: Uint8Array) {
@@ -229,8 +362,12 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         peers[SUBSCRIBER].pc.ontrack = e => {
             // LiveKit names the stream "participant|track"
             const trackId = e.streams[0]?.id.split("|")[1] || e.track.id;
-            if (key) transform(e.receiver, (frame, k) => encrypted.has(trackId) ? decryptFrame(k, frame.data, silence) : frame.data);
-            if (e.track.kind !== "audio") return;
+            if (key) transform(e.receiver, (frame, k) => encrypted.has(trackId) ? decryptFrame(k, frame.data, silence, frame.type, frame.getMetadata().mimeType) : frame.data);
+            if (e.track.kind === "video") {
+                const t = tracks.get(trackId);
+                if (t && wanted.has(trackId)) o.onVideo(t.identity, new MediaStream([e.track]));
+                return;
+            }
             const audio = new Audio();
             audio.srcObject = new MediaStream([e.track]);
             audio.muted = deaf;
@@ -242,43 +379,40 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         clearInterval(ping);
         ping = setInterval(() => send([[14, Date.now()]]), (getVarint(m, 11) || 10) * 1000);
 
-        // Announce the microphone; the server answers with TrackPublished
-        o.microphone().then(stream => {
+        o.microphone().then(async stream => {
             [mic] = stream.getAudioTracks();
             if (closed) return mic.stop();
             mic.enabled = !mute;
-            // AddTrack: client ID, name, muted, source 2 (microphone), encryption 1 (GCM)
-            send([[4, [[1, mic.id], [2, "microphone"], [6, mute], [8, 2], [14, key && o.encrypt ? 1 : 0]]]]);
-        }, e => fail(`the microphone can't be used (${e?.message ?? e})`));
-    }
-
-    async function published(m: Uint8Array) {
-        if (!mic || text(getField(m, 1)) !== mic.id) return;
-        const track = getField(m, 2);
-        micId = text(track && getField(track, 1));
-        const { pc } = peers[PUBLISHER];
-        const { sender } = pc.addTransceiver(mic, { direction: "sendonly" });
-        if (key) {
-            let count = Math.floor(Math.random() * 0xffff);
-            transform(sender, (frame, k) => o.encrypt ? encryptFrame(k, frame.data, frame.getMetadata().synchronizationSource ?? 0, frame.timestamp, count++) : frame.data);
-        }
-        await pc.setLocalDescription(await pc.createOffer());
-        send([[1, [[1, "offer"], [2, pc.localDescription!.sdp]]]]);
+            micId = await announce(mic.id, [[2, "microphone"], [6, mute], [8, MICROPHONE]]);
+            if (closed) return;
+            const { sender } = peers[PUBLISHER].pc.addTransceiver(mic, { direction: "sendonly" });
+            encryptSent(sender);
+            await negotiate();
+        }).catch(e => fail(`the microphone can't be used (${e?.message ?? e})`));
     }
 
     async function receive(data: Uint8Array) {
         let m: Uint8Array | null;
         if ((m = getField(data, 1))) join(m);
-        else if ((m = getField(data, 2))) await peers[PUBLISHER]?.describe("answer", text(getField(m, 2)));
-        else if ((m = getField(data, 3))) { // the server's offer for what we receive
+        else if ((m = getField(data, 2))) {
+            await peers[PUBLISHER]?.describe("answer", text(getField(m, 2)));
+            offering = false;
+            if (offerAgain) {
+                offerAgain = false;
+                await negotiate();
+            }
+        } else if ((m = getField(data, 3))) { // the server's offer for what we receive
             const { pc, describe } = peers[SUBSCRIBER];
             await describe("offer", text(getField(m, 2)));
             await pc.setLocalDescription(await pc.createAnswer());
             send([[2, [[1, "answer"], [2, pc.localDescription!.sdp], [3, getVarint(m, 3)]]]]);
         } else if ((m = getField(data, 4))) peers[getVarint(m, 2)]?.candidate(JSON.parse(text(getField(m, 1))));
         else if ((m = getField(data, 5))) getFields(m, 1).forEach(participant);
-        else if ((m = getField(data, 6))) await published(m);
-        else if (getField(data, 8)) fail("the voice server ended it");
+        else if ((m = getField(data, 6))) {
+            const cid = text(getField(m, 1)), track = getField(m, 2);
+            published.get(cid)?.(text(track && getField(track, 1)));
+            published.delete(cid);
+        } else if (getField(data, 8)) fail("the voice server ended it");
         else if ((m = getField(data, 10))) {
             for (const s of getFields(m, 1)) {
                 const identity = participants.get(text(getField(s, 1)));
@@ -294,6 +428,17 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     };
     ws.onclose = () => fail(connected ? "the voice server closed the connection" : "the voice server can't be reached");
 
+    function unshare() {
+        if (!screen) return;
+        const { track, sender } = screen;
+        screen = undefined;
+        track.stop();
+        if (!sender || closed) return;
+        // A track taken out of the offer is unpublished
+        peers[PUBLISHER].pc.removeTrack(sender);
+        negotiate().catch(err => fail(String(err?.message ?? err)));
+    }
+
     return {
         close,
         setMute(muted: boolean) {
@@ -305,6 +450,39 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         setDeaf(deafened: boolean) {
             deaf = deafened;
             for (const audio of audios) audio.muted = deafened;
+        },
+        /** Sends the video of `stream` as this connection's screen share, in place of one sent before */
+        async share(stream: MediaStream) {
+            unshare();
+            const [track] = stream.getVideoTracks();
+            const mine = screen = { track } as NonNullable<typeof screen>;
+            const { width = 0, height = 0 } = track.getSettings();
+            try {
+                // VideoLayer: quality 2 (high), width, height. SimulcastCodec: the codec and the track's client ID.
+                await announce(track.id, [
+                    [2, "screen_share"], [3, VIDEO], [4, width], [5, height], [8, SCREEN_SHARE],
+                    [9, [[1, 2], [2, width], [3, height]]], [10, [[1, "vp8"], [2, track.id]]]
+                ]);
+            } catch (e) {
+                if (screen === mine) screen = undefined;
+                throw e;
+            }
+            if (screen !== mine || closed) return;
+            track.contentHint = "detail";
+            const transceiver = peers[PUBLISHER].pc.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate: 4_000_000, maxFramerate: 30 }] });
+            // VP8, which every Fluxer app decodes and whose frames encrypt without escaping
+            const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs.filter(c => /^video\/(vp8|rtx|red|ulpfec)$/i.test(c.mimeType));
+            if (codecs?.length) transceiver.setCodecPreferences(codecs);
+            encryptSent(transceiver.sender);
+            mine.sender = transceiver.sender;
+            await negotiate();
+        },
+        unshare,
+        /** Whether the screen share of the connection `identity` is wanted */
+        watch(identity: string, on: boolean) {
+            if (on) watched.add(identity);
+            else watched.delete(identity);
+            for (const [id, name] of participants) if (name === identity) subscribe(id);
         }
     };
 }

@@ -7,7 +7,7 @@
 import { ConnectSrc, CspPolicies, ImageAndMediaSrc, ImageSrc } from "@main/csp";
 import { RendererSettings } from "@main/settings";
 import { DATA_DIR } from "@main/utils/constants";
-import { app, IpcMainInvokeEvent, session } from "electron";
+import { app, desktopCapturer, IpcMainInvokeEvent, session } from "electron";
 import { execFile } from "child_process";
 import { appendFileSync, readFileSync } from "fs";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
@@ -90,6 +90,13 @@ app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(asy
         callback({ cancel: true });
     }
 }));
+
+// Screen sharing in a Fluxer call, when Discord's Go Live used the system's picker (Linux, macOS), whose pick it keeps to
+// itself: the window's getDisplayMedia asks the system again. Discord has no handler of its own, so without this it fails.
+app.whenReady().then(() => session.defaultSession.setDisplayMediaRequestHandler((_, callback) => {
+    // Under PipeWire (Wayland) this opens the system's picker, and the one source is the pick
+    desktopCapturer.getSources({ types: ["screen", "window"] }).then(([video]) => callback(video ? { video } : {}), () => callback({}));
+}, { useSystemPicker: true }));
 
 /** Reads the instance discovery document. Requests go to the API it names and nowhere else. */
 export async function discover(_: IpcMainInvokeEvent, instance: string) {

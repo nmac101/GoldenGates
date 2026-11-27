@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -445,10 +445,19 @@ export default definePlugin({
                     replace: "$1=vcFluxerLogo?[vcFluxerLogo,$2]:$2"
                 }
             ]
+        },
+        {
+            // The video of a stream ID: a Fluxer screen share's comes from us, not from Discord's voice engine
+            find: "Direct video streams are unavailable outside the native client",
+            replacement: {
+                match: /(?<=:function\((\i)\)\{)(?=let \i=\i\.get\(\1\);null==\i&&\(\i=new \i\(\1\),\(0,\i\.\i\)\(\)\.addDirectVideoOutputSink)/,
+                replace: "let vcFluxer=$self.fluxerVideo($1);if(vcFluxer)return vcFluxer;"
+            }
         }
     ],
 
     leaksJson,
+    fluxerVideo,
     fluxerAuthorResult,
     fluxerAvatarHook,
     displayAuthor,

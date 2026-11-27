@@ -29,7 +29,7 @@ For a self-hosted instance, set **instance** to its URL. Equicord asks once to a
 This list is what the code handles. It has not been run against a live Discord and Fluxer account yet.
 
 - DMs and group chats in the DM list, with your pinned DMs on top: reading, sending, file uploads, editing, deleting, replies, reactions, pins, typing, read state, closing a DM
-- Voice calls in DMs and group chats, and voice channels in communities, with Discord's own call screens: ringing and being rung, accepting and declining, muting and deafening, who is speaking. Calls with encrypted media work (Fluxer's server hands out the key). The microphone and its echo cancellation, noise suppression and gain control follow Discord's voice settings
+- Voice calls in DMs and group chats, and voice channels in communities, with Discord's own call screens: ringing and being rung, accepting and declining, muting and deafening, who is speaking. Calls with encrypted media work (Fluxer's server hands out the key). The microphone and its echo cancellation, noise suppression and gain control follow Discord's voice settings. Screen sharing both ways, with Discord's Go Live button and stream tiles. Where Discord's Go Live uses the system's picker (Linux, macOS), the system asks a second time which screen or window to share
 - Communities as servers in the server list, in the folders and order you have on Fluxer: channels, threads and forums, roles and permissions, messages, the member list, emoji, unread state
 - Message search in Fluxer communities, channels and DMs, with Discord's search bar and its filters (from, mentions, has, in, pinned, before/after, sorting)
 - Personal Notes, as a link below Friends
@@ -50,7 +50,7 @@ This list is what the code handles. It has not been run against a live Discord a
 ## What doesn't
 
 - Voice messages
-- In calls: camera and screen sharing (yours and other people's), Discord's volume sliders, output device and push-to-talk, and joining a call that was started as peer-to-peer
+- In calls: cameras (yours and other people's), the sound of your own screen share, stream previews, Discord's volume sliders, output device and push-to-talk, and joining a call that was started as peer-to-peer
 - Calls on a self-hosted instance whose voice servers are on another domain than the instance
 - Using a community's stickers outside that community (Discord's client asks for Nitro there)
 - An upload progress bar: a file is sent together with its message

@@ -23,6 +23,7 @@ const Native = VencordNative.pluginHelpers.GoldenGates as PluginNative<typeof im
 const logger = new Logger("GoldenGates");
 const createChannelRecord = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const GatewayConnectionStore = findStoreLazy("GatewayConnectionStore");
+const ApplicationStreamingStore = findStoreLazy("ApplicationStreamingStore");
 
 const channels = new Map<string, any>();
 const relationships = new Map<string, any>();
@@ -482,7 +483,8 @@ function onGuildEvent(t: string, raw: any): boolean {
 // Discord's client keeps its own account of voice: who is in which channel, which calls ring, whether you are muted.
 // Fluxer's events are handed to it in Discord's format, and what it tells Discord's gateway about a Fluxer channel
 // goes to Fluxer, so its call screens work as they are. Only the media is ours (voice.ts): Discord's client is never
-// given a voice server, and its connection is shown as standing when ours does.
+// given a voice server, and its connection is shown as standing when ours does. Screen shares are the same: Discord's
+// client is told its stream is up, or the one it watches, and is handed our video to show.
 
 interface Call {
     guildId: string | null;
@@ -498,6 +500,10 @@ interface Call {
     voice?: ReturnType<typeof connectVoice>;
     connected?: boolean;
     timer?: ReturnType<typeof setTimeout>;
+    /** The stream key of this session's screen share */
+    sharing?: string;
+    /** The screen shares watched: LiveKit's identity of the connection sharing, by stream key */
+    watching: Map<string, string>;
 }
 
 /** The call or voice channel this session is in, or joining */
@@ -518,9 +524,9 @@ function voiceState(raw: any) {
         ...d,
         // This session's connection is given Discord's session, by which Discord's client knows its own voice state
         session_id: raw.session_id === sessionId ? GatewayConnectionStore.getSocket().sessionId : d.session_id,
-        // Cameras and screen shares aren't bridged. Told of one, Discord's client tries to watch it and reports a failure.
+        // Cameras aren't bridged. Told of one, Discord's client tries to show it and reports a failure.
         self_video: false,
-        self_stream: false,
+        self_stream: !!d.self_stream,
         ...(d.member && { member: member(d.member) })
     };
     if (d.channel_id) {
@@ -540,7 +546,7 @@ function tellFluxer() {
     call.stale = false;
     sendFluxer(4, {
         guild_id: call.guildId, channel_id: call.channelId, connection_id: call.connectionId,
-        self_mute: call.mute, self_deaf: call.deaf, self_video: false, self_stream: false
+        self_mute: call.mute, self_deaf: call.deaf, self_video: false, self_stream: !!call.sharing
     });
 }
 
@@ -573,7 +579,7 @@ function voiceToFluxer(d: any) {
     }
     if (call?.channelId !== channelId) {
         leaveVoice();
-        call = { guildId: guildChannels.get(channelId)?.guildId ?? null, channelId, mute: false, deaf: false };
+        call = { guildId: guildChannels.get(channelId)?.guildId ?? null, channelId, mute: false, deaf: false, watching: new Map() };
         // Fluxer doesn't say when it refuses a join (no permission, a timeout, ...)
         call.timer = setTimeout(() => hangUp("Fluxer didn't let you join."), 15000);
     }
@@ -648,6 +654,9 @@ async function onVoiceServer(d: any) {
                 if (id !== selfId) ids.add(id);
                 dispatch("SPEAKING", { context: "default", userId: id === selfId ? me().id : id, speakingFlags: speaking ? 1 : 0 });
             },
+            onVideo(identity, video) {
+                for (const [key, who] of mine.watching) if (who === identity) showVideo(key, video);
+            },
             onClosed: reason => call === mine && hangUp(`The Fluxer call ended: ${reason}.`)
         });
     } catch (e) {
@@ -660,6 +669,10 @@ function onVoiceState(raw: any) {
     const before = voiceStates.get(raw.connection_id);
     const d = voiceState(raw);
     if (d) receive("VOICE_STATE_UPDATE", d);
+    // A screen share watched here ended
+    for (const [key, identity] of call?.watching ?? []) {
+        if (identity.endsWith(`_${raw.connection_id}`) && !(raw.channel_id && raw.self_stream)) endStream(key);
+    }
 
     if (raw.session_id !== sessionId) {
         // Answered on another device: as on Discord, the call is there now
@@ -713,6 +726,111 @@ function clearVoice(tellDiscord = true) {
     }
     voiceStates.clear();
     calls.clear();
+}
+
+// ---- Screen shares ----
+
+// Discord names a stream `call:{channel}:{user}` or `guild:{guild}:{channel}:{user}`
+const streamKey = (guildId: string | null, channelId: string, userId: string) => guildId ? `guild:${guildId}:${channelId}:${userId}` : `call:${channelId}:${userId}`;
+const streamParts = (key: string) => {
+    const parts = key.split(":");
+    return { guildId: parts[0] === "guild" ? parts[1] : null, channelId: parts.at(-2)!, userId: parts.at(-1)! };
+};
+
+// The video of the screen shares shown, by the stream ID Discord's client is given for it (made up, so that it names no Fluxer ID)
+const videos = new Map<string, MediaStream>();
+const videoIds = new Map<string, string>(); // stream key -> stream ID
+
+/** Discord's video element takes its video from here when the stream ID is ours (patched in, see index.tsx) */
+export const fluxerVideo = (streamId: string) => {
+    const stream = videos.get(streamId);
+    return stream && { stream, release() { } };
+};
+
+function showVideo(key: string, video: MediaStream | null) {
+    const old = videoIds.get(key);
+    if (old) videos.delete(old);
+    videoIds.delete(key);
+    let streamId: string | null = null;
+    if (video) {
+        streamId = `fluxer-${crypto.randomUUID()}`;
+        videos.set(streamId, video);
+        videoIds.set(key, streamId);
+    }
+    dispatch("RTC_CONNECTION_VIDEO", { ...streamParts(key), streamId, context: "stream" });
+}
+
+/** Ends a stream the way Discord's stop button does, which tells the gateway, which comes to endStream */
+function stopStream(key: string) {
+    FluxDispatcher.dispatch({ type: "STREAM_CLOSE", streamKey: key, canShowFeedback: false } as any);
+    FluxDispatcher.dispatch({ type: "STREAM_STOP", streamKey: key, appContext: "APP" } as any);
+}
+
+/** The screen or window picked in Discord's Go Live dialog. Discord's own picker gives Electron's source IDs. */
+function capture(sourceId?: string) {
+    if (sourceId && /^(screen|window):/.test(sourceId)) {
+        return navigator.mediaDevices.getUserMedia({
+            audio: false, video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId, maxFrameRate: 30 } }
+        } as any);
+    }
+    // The system's own picker (Linux, macOS), whose pick Discord keeps to itself: it asks again (native.ts)
+    return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+}
+
+/** Discord's client asked to go live in the Fluxer call */
+async function startShare() {
+    const mine = call;
+    if (!mine) return;
+    const key = streamKey(mine.guildId, mine.channelId, me().id);
+    let stream: MediaStream | undefined;
+    try {
+        // Discord's stores take in the Go Live dialog's pick in the same dispatch that sends this
+        await Promise.resolve();
+        stream = await capture(ApplicationStreamingStore.getStreamerActiveStreamMetadataForStream(key)?.sourceId);
+        if (call !== mine || !mine.voice) throw new Error("the call isn't connected");
+        await mine.voice.share(stream);
+        if (call !== mine) throw new Error("the call ended");
+        mine.sharing = key;
+        tellFluxer();
+        // Ended from outside Discord: the system's "stop sharing", or the window closed
+        stream.getVideoTracks()[0].onended = () => mine.sharing === key && stopStream(key);
+        dispatch("STREAM_CREATE", { streamKey: key, region: "fluxer", viewerIds: [], rtcServerId: null, paused: false });
+        showVideo(key, stream);
+    } catch (e: any) {
+        stream?.getTracks().forEach(t => t.stop());
+        // Cancelled in the system's picker
+        if (e?.name !== "NotAllowedError") notify(`Could not share your screen: ${e?.message ?? e}`);
+        stopStream(key);
+    }
+}
+
+/** Discord's client asked to watch a stream of the Fluxer call */
+function watchStream(key: string) {
+    const { channelId, userId } = streamParts(key);
+    const state = [...voiceStates.values()].find(v => v.channel_id === channelId && v.user_id === userId && v.self_stream);
+    if (!call || call.channelId !== channelId || !state) return endStream(key);
+    if (key !== call.sharing) {
+        const identity = `user_${userId === me().id ? selfId : userId}_${state.connection_id}`;
+        call.watching.set(key, identity);
+        call.voice?.watch(identity, true);
+    }
+    dispatch("STREAM_CREATE", { streamKey: key, region: "fluxer", viewerIds: [], rtcServerId: null, paused: false });
+}
+
+/** A stream ended: Discord's client stopped sharing or watching it, or the one sharing it stopped */
+function endStream(key: string) {
+    if (call?.sharing === key) {
+        call.sharing = undefined;
+        call.voice?.unshare();
+        tellFluxer();
+    }
+    const identity = call?.watching.get(key);
+    if (identity) {
+        call!.watching.delete(key);
+        call!.voice?.watch(identity, false);
+    }
+    if (videoIds.has(key)) showVideo(key, null);
+    dispatch("STREAM_DELETE", { streamKey: key, unavailable: false, reason: "user_requested" });
 }
 
 // ---- Linking ----
@@ -1630,6 +1748,9 @@ function patchDiscord() {
     // wants) goes to Fluxer's gateway. Anything else that names a Fluxer ID is dropped.
     patch(GatewayConnectionStore.getSocket(), "send", original => function (this: any, op: number, d: any) {
         if (op === 4) d = voiceToFluxer(d); // Voice State Update
+        // Stream Create, Delete and Watch for a Fluxer call
+        else if (op === 18 && ids.has(d.channel_id)) return void startShare();
+        else if ((op === 19 || op === 20) && ids.has(streamParts(String(d.stream_key)).channelId)) return op === 19 ? endStream(d.stream_key) : watchStream(d.stream_key);
         if (!leaksJson(d)) return original.call(this, op, d);
         const toFluxer = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(me().id, selfId));
 
