@@ -80,6 +80,13 @@ test("shape fills in what Discord expects on messages", () => {
     assert.equal(forward.message_snapshots[0].message.content, "hi");
     assert.deepEqual(forward.message_snapshots[0].message.attachments, []);
 
+    const gif = "https://media.example/attachments/1/2/a.gif?ex=1";
+    const [media] = shape([{ id: "5", author: { id: "2" }, attachments: [{ proxy_url: gif, flags: 32 }, { proxy_url: gif, flags: 0 }], embeds: [{ type: "image", image: { proxy_url: gif, flags: 32 } }, { type: "rich" }] }]);
+    assert.equal(media.attachments[0].proxy_url, gif + "&animated=true", "animated media stays animated when resized");
+    assert.equal(media.attachments[1].proxy_url, gif);
+    assert.equal(media.embeds[0].image.proxy_url, gif + "&animated=true");
+    assert.deepEqual(media.embeds[1], { type: "rich" });
+
     const pins = shape({ items: [{ message: { id: "1", author: { id: "2" } } }], has_more: false });
     assert.deepEqual(pins.items[0].message.embeds, []);
     assert.deepEqual(shape({ token: null }), { token: null });

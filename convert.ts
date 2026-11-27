@@ -56,8 +56,20 @@ const reaction = (r: any) => ({
     me_burst: false, burst_colors: [], burst_count: 0, count_details: { burst: 0, normal: r.count ?? 0 }, ...r, me: !!r.me
 });
 
+// Fluxer's media proxy turns an animated image into its first frame when resizing it, unless asked for `animated=true`,
+// which Discord's client only adds for WebP. Flag 32 is IS_ANIMATED.
+const animated = (media: any) => {
+    if (!(media?.flags & 32) || typeof media.proxy_url !== "string") return media;
+    const url = URL.parse(media.proxy_url);
+    url?.searchParams.set("animated", "true");
+    return url ? { ...media, proxy_url: url.href } : media;
+};
+const embed = (e: any) => ({ ...e, ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }) });
+
 export const message = (m: any): any => m && {
     components: [], mentions: [], mention_roles: [], attachments: [], embeds: [], ...m,
+    ...(m.attachments && { attachments: m.attachments.map(animated) }),
+    ...(m.embeds && { embeds: m.embeds.map(embed) }),
     // Fluxer's entries have no guild_id, which makes Discord render them as #unknown-channel; it falls back to ChannelStore
     mention_channels: [],
     ...(m.reactions && { reactions: m.reactions.map(reaction) }),

@@ -12,7 +12,7 @@ import { openModal } from "@utils/modal";
 import { Logger } from "@utils/Logger";
 import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findStoreLazy } from "@webpack";
-import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
+import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
 import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
@@ -1454,6 +1454,19 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     }
     const selfPart = method === "patch" && path.match(/^\/guilds\/(\d+)\/(members|profile)\/(?:@|%40)me$/);
     if (selfPart && selfPart[1] === selfId) return settle(req, callback, await saveSelf(selfPart[2], body));
+    // Fluxer has no server profile, which Server Settings opens on. It is made from the community; edits to it are
+    // saved to the community itself (PATCH /guilds/:id).
+    const profileOf = method === "get" && path.match(/^\/guilds\/(\d+)\/profile$/)?.[1];
+    const g = profileOf && GuildStore.getGuild(profileOf);
+    if (g) {
+        return settle(req, callback, {
+            ok: true, status: 200, headers: {}, text: "", body: {
+                id: g.id, name: g.name, description: g.description ?? "", icon_hash: g.icon, custom_banner_hash: null,
+                member_count: GuildMemberCountStore.getMemberCount(g.id) ?? 0, online_count: 0, visibility: 0, traits: [],
+                features: [...g.features], premium_tier: g.premiumTier, premium_subscription_count: g.premiumSubscriberCount ?? 0
+            }
+        });
+    }
     if (path === "/oauth2/authorize") {
         const res = await oauthAuthorize(method, req.query ?? {}, body).catch(e => ({ status: 500, body: { message: String(e) } }));
         return settle(req, callback, { ok: res.status < 300, status: res.status, headers: {}, body: res.body, text: "" });
