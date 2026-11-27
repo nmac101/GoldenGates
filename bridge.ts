@@ -1436,6 +1436,8 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
         body = searchQuery(search[1] as "guilds" | "channels", search[2], filters);
     }
     if (path === "/users/@me/channels" && body?.recipients?.length === 1) body = { recipient_id: body.recipients[0] };
+    // A forward from a DM names guild_id null, which Fluxer refuses: it only takes an ID or nothing
+    if (body?.message_reference?.guild_id === null) body = { ...body, message_reference: { ...body.message_reference, guild_id: undefined } };
     const reorder = method === "patch" && Array.isArray(body) && path.match(/^\/guilds\/(\d+)\/channels$/)?.[1];
     if (reorder) body = channelMoves(Object.values(ChannelStore.getMutableGuildChannelsForGuild(reorder)) as any[], body);
     if (path === "/users/@me/relationships") body = { username: body.username, discriminator: body.discriminator };
