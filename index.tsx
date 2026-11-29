@@ -448,6 +448,15 @@ export default definePlugin({
             ]
         },
         {
+            // A Fluxer stream has no Discord RTC connection (rtcServerId null). Discord's STREAM_CREATE handler then reads
+            // the missing connection and throws, which stops the stores after it from hearing that the stream is up.
+            find: 'displayName="StreamRTCConnectionStore"',
+            replacement: {
+                match: /(?<=STREAM_CREATE:function\(\i\)\{.+?delete \i\[\i\],)(?=\i\.\i\.dispatch\(\{type:"MEDIA_ENGINE_CONNECTION_STATS_HISTORY_RESET",mediaEngineConnectionId:(\i)\.)/,
+                replace: "null!=$1&&"
+            }
+        },
+        {
             // The video of a stream ID: a Fluxer screen share's comes from us, not from Discord's voice engine
             find: "Direct video streams are unavailable outside the native client",
             replacement: {
