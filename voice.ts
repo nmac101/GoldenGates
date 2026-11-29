@@ -174,8 +174,8 @@ export interface VoiceOptions {
     onConnected(): void;
     /** `identity` is LiveKit's name for a connection, which Fluxer makes `user_{user ID}_{connection ID}` */
     onSpeaking(identity: string, speaking: boolean): void;
-    /** The screen share of a connection that is watched arrived (its video), or went (null) */
-    onVideo(identity: string, video: MediaStream | null): void;
+    /** A camera, or the screen share of a connection that is watched, arrived (its video) or went (null) */
+    onVideo(identity: string, video: MediaStream | null, camera: boolean): void;
     /** The connection ended by itself, with the reason */
     onClosed(reason: string): void;
 }
@@ -183,7 +183,7 @@ export interface VoiceOptions {
 // LiveKit's SignalTarget, TrackType and TrackSource
 const PUBLISHER = 0, SUBSCRIBER = 1;
 const AUDIO = 0, VIDEO = 1;
-const MICROPHONE = 2, SCREEN_SHARE = 3, SCREEN_SHARE_AUDIO = 4;
+const CAMERA = 1, MICROPHONE = 2, SCREEN_SHARE = 3, SCREEN_SHARE_AUDIO = 4;
 
 /** Joins the room of a websocket opened on `voiceUrl`. */
 export function connectVoice(ws: WebSocket, o: VoiceOptions) {
@@ -218,6 +218,10 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         send([[8, [[2, 1]]]]); // Leave, because the client wants to
         ws.close();
         for (const p of Object.values(peers)) p.pc.close();
+        for (const trackId of wanted) {
+            const t = tracks.get(trackId);
+            if (t?.type === VIDEO) o.onVideo(t.identity, null, t.source === CAMERA);
+        }
         mic?.stop();
         screen?.track.stop();
         for (const audio of audios) audio.srcObject = null;
@@ -301,12 +305,12 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         });
     }
 
-    /** Subscribes to what is wanted of a participant's tracks: its audio, and its screen share while it is watched */
+    /** Subscribes to what is wanted of a participant's tracks: its audio and camera, and its screen share while it is watched */
     function subscribe(id: string) {
         const on: string[] = [], off: string[] = [];
         for (const [trackId, t] of tracks) {
             if (t.participant !== id) continue;
-            const want = t.source === SCREEN_SHARE || t.source === SCREEN_SHARE_AUDIO ? watched.has(t.identity) : t.type === AUDIO;
+            const want = t.source === SCREEN_SHARE || t.source === SCREEN_SHARE_AUDIO ? watched.has(t.identity) : t.type === AUDIO || t.source === CAMERA;
             if (want === wanted.has(trackId)) continue;
             if (want) {
                 wanted.add(trackId);
@@ -314,7 +318,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             } else {
                 wanted.delete(trackId);
                 off.push(trackId);
-                if (t.type === VIDEO) o.onVideo(t.identity, null);
+                if (t.type === VIDEO) o.onVideo(t.identity, null, t.source === CAMERA);
             }
         }
         for (const [list, yes] of [[on, true], [off, false]] as const) {
@@ -338,7 +342,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         for (const [trackId, t] of tracks) {
             if (t.participant !== id || listed.has(trackId)) continue;
             tracks.delete(trackId);
-            if (wanted.delete(trackId) && t.type === VIDEO) o.onVideo(identity, null);
+            if (wanted.delete(trackId) && t.type === VIDEO) o.onVideo(identity, null, t.source === CAMERA);
         }
         if (gone) {
             participants.delete(id);
@@ -365,7 +369,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             if (key) transform(e.receiver, (frame, k) => encrypted.has(trackId) ? decryptFrame(k, frame.data, silence, frame.type, frame.getMetadata().mimeType) : frame.data);
             if (e.track.kind === "video") {
                 const t = tracks.get(trackId);
-                if (t && wanted.has(trackId)) o.onVideo(t.identity, new MediaStream([e.track]));
+                if (t && wanted.has(trackId)) o.onVideo(t.identity, new MediaStream([e.track]), t.source === CAMERA);
                 return;
             }
             const audio = new Audio();

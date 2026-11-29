@@ -484,7 +484,7 @@ function onGuildEvent(t: string, raw: any): boolean {
 // Fluxer's events are handed to it in Discord's format, and what it tells Discord's gateway about a Fluxer channel
 // goes to Fluxer, so its call screens work as they are. Only the media is ours (voice.ts): Discord's client is never
 // given a voice server, and its connection is shown as standing when ours does. Screen shares are the same: Discord's
-// client is told its stream is up, or the one it watches, and is handed our video to show.
+// client is told its stream is up, or the one it watches, and is handed our video to show. Cameras are only received.
 
 interface Call {
     guildId: string | null;
@@ -524,8 +524,7 @@ function voiceState(raw: any) {
         ...d,
         // This session's connection is given Discord's session, by which Discord's client knows its own voice state
         session_id: raw.session_id === sessionId ? GatewayConnectionStore.getSocket().sessionId : d.session_id,
-        // Cameras aren't bridged. Told of one, Discord's client tries to show it and reports a failure.
-        self_video: false,
+        self_video: !!d.self_video,
         self_stream: !!d.self_stream,
         ...(d.member && { member: member(d.member) })
     };
@@ -654,7 +653,12 @@ async function onVoiceServer(d: any) {
                 if (id !== selfId) ids.add(id);
                 dispatch("SPEAKING", { context: "default", userId: id === selfId ? me().id : id, speakingFlags: speaking ? 1 : 0 });
             },
-            onVideo(identity, video) {
+            onVideo(identity, video, camera) {
+                const id = identity.match(/^user_(\d{15,})_/)?.[1];
+                if (camera && id) {
+                    const userId = id === selfId ? me().id : id;
+                    return showVideo(`camera:${identity}`, video, { guildId: mine.guildId, channelId: mine.channelId, userId, context: "default" });
+                }
                 for (const [key, who] of mine.watching) if (who === identity) showVideo(key, video);
             },
             onClosed: reason => call === mine && hangUp(`The Fluxer call ended: ${reason}.`)
@@ -737,9 +741,9 @@ const streamParts = (key: string) => {
     return { guildId: parts[0] === "guild" ? parts[1] : null, channelId: parts.at(-2)!, userId: parts.at(-1)! };
 };
 
-// The video of the screen shares shown, by the stream ID Discord's client is given for it (made up, so that it names no Fluxer ID)
+// The video of the screen shares and cameras shown, by the stream ID Discord's client is given for it (made up, so that it names no Fluxer ID)
 const videos = new Map<string, MediaStream>();
-const videoIds = new Map<string, string>(); // stream key -> stream ID
+const videoIds = new Map<string, string>(); // stream key (`camera:{identity}` for a camera) -> stream ID
 
 /** Discord's video element takes its video from here when the stream ID is ours (patched in, see index.tsx) */
 export const fluxerVideo = (streamId: string) => {
@@ -747,7 +751,7 @@ export const fluxerVideo = (streamId: string) => {
     return stream && { stream, release() { } };
 };
 
-function showVideo(key: string, video: MediaStream | null) {
+function showVideo(key: string, video: MediaStream | null, target: object = { ...streamParts(key), context: "stream" }) {
     const old = videoIds.get(key);
     if (old) videos.delete(old);
     videoIds.delete(key);
@@ -757,7 +761,7 @@ function showVideo(key: string, video: MediaStream | null) {
         videos.set(streamId, video);
         videoIds.set(key, streamId);
     }
-    dispatch("RTC_CONNECTION_VIDEO", { ...streamParts(key), streamId, context: "stream" });
+    dispatch("RTC_CONNECTION_VIDEO", { ...target, streamId });
 }
 
 /** Ends a stream the way Discord's stop button does, which tells the gateway, which comes to endStream */
