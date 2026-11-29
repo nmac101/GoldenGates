@@ -243,7 +243,8 @@ export default definePlugin({
             replacement: [
                 {
                     match: /\(0,\i\.\i\)\(\{useNitroCapExperiment:!0\}\)/g,
-                    replace: "$self.groupDmLimitFor(this,$&)"
+                    // parenthesised: one site is `return(0,x.y)(...)`, and `return$self` would be one identifier
+                    replace: "($self.groupDmLimitFor(this,$&))"
                 },
                 {
                     match: /getDisplayedResults\(\)\{/,
