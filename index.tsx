@@ -463,6 +463,29 @@ export default definePlugin({
                 match: /(?<=:function\((\i)\)\{)(?=let \i=\i\.get\(\1\);null==\i&&\(\i=new \i\(\1\),\(0,\i\.\i\)\(\)\.addDirectVideoOutputSink)/,
                 replace: "let vcFluxer=$self.fluxerVideo($1);if(vcFluxer)return vcFluxer;"
             }
+        },
+        {
+            // The 18+ channel gate: in a Fluxer channel it ignores Discord's age verification and Discord age, so it is
+            // just the "continue" prompt (once per community) rather than "verify your age with Discord"
+            find: 'new Date("06/16/2020")',
+            replacement: [
+                {
+                    match: /(\i)=(!\((\i)&&!\i\)\|\|\i&&\i);if\((\i)\.isNSFW\(\)&&\1\)/,
+                    replace: "$1=$self.isFluxerChat($4.id)?!$3:$2;if($4.isNSFW()&&$1)"
+                },
+                {
+                    match: /(\i)=(!\((\i)&&!\i\)\|\|\i&&\i);return null!=(\i)&&/,
+                    replace: "$1=$self.isFluxerChat($4?.id)?!$3:$2;return null!=$4&&"
+                },
+                {
+                    match: /return (\i)\?(\i)\?\{title:/,
+                    replace: "return!$self.inFluxer()&&$1?$2?{title:"
+                },
+                {
+                    match: /:(\i)(\?\{title:.{0,300}?modalType:\i\.\i\.NSFW_CHANNEL_UNDERAGE\})/,
+                    replace: ":!$self.inFluxer()&&$1$2"
+                }
+            ]
         }
     ],
 
