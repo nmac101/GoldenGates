@@ -486,6 +486,14 @@ export default definePlugin({
                     replace: ":!$self.inFluxer()&&$1$2"
                 }
             ]
+        },
+        {
+            // ... and "continue" sticks: the store answers "not agreed" while Discord wants age verification, except for Fluxer
+            find: '"GuildNSFWAgreeStore"',
+            replacement: {
+                match: /didAgree\((\i)\)\{return!\(null==\1\|\|/,
+                replace: "$&!$self.inFluxer($1)&&"
+            }
         }
     ],
 
