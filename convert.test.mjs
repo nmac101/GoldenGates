@@ -87,6 +87,10 @@ test("shape fills in what Discord expects on messages", () => {
     assert.equal(media.embeds[0].image.proxy_url, gif + "&animated=true");
     assert.deepEqual(media.embeds[1], { type: "rich", flags: 0, content_scan_version: -1 });
 
+    const [named] = shape([{ id: "7", author: { id: "2" }, attachments: [{ filename: "cat.png", title: "cat.png" }, { filename: "a.txt", title: "notes" }] }]);
+    assert.equal(named.attachments[0].title, "cat", "the extension isn't shown twice");
+    assert.equal(named.attachments[1].title, "notes");
+
     const [nsfw] = shape([{ id: "6", author: { id: "2" }, attachments: [{ flags: 16 | 32 | 8 }], embeds: [{ type: "image", flags: 16 }] }]);
     assert.equal(nsfw.attachments[0].flags, 32 | 8, "Fluxer's explicit flag doesn't make Discord blur it; spoiler stays");
     assert.equal(nsfw.attachments[0].content_scan_version, -1, "nor does Discord's missing scan");
