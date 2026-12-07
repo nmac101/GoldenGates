@@ -1542,8 +1542,9 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
         .replaceAll("%40me", "@me")
         // Fluxer pins and unpins at /channels/:id/pins/:message
         .replace(/^(\/channels\/\d+)\/messages(\/pins\/\d+)$/, "$1$2")
-        // Discord ends the address of a reaction it removes with the reaction's type, which Fluxer doesn't have
-        .replace(/^(\/channels\/\d+\/messages\/\d+\/reactions\/[^/]+\/[^/]+)\/\d+$/, "$1");
+        // Discord puts the reaction's type between the emoji and the user when removing one (.../reactions/:emoji/0/@me),
+        // which Fluxer doesn't have
+        .replace(/^(\/channels\/\d+\/messages\/\d+\/reactions\/[^/]+)\/\d\/([^/]+)$/, "$1/$2");
     const query = typeof req.query === "string" ? req.query
         : new URLSearchParams(Object.entries(req.query ?? {}).filter(([, v]) => v != null) as [string, string][]).toString();
     let { body } = req;
