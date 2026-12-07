@@ -85,7 +85,12 @@ test("shape fills in what Discord expects on messages", () => {
     assert.equal(media.attachments[0].proxy_url, gif + "&animated=true", "animated media stays animated when resized");
     assert.equal(media.attachments[1].proxy_url, gif);
     assert.equal(media.embeds[0].image.proxy_url, gif + "&animated=true");
-    assert.deepEqual(media.embeds[1], { type: "rich" });
+    assert.deepEqual(media.embeds[1], { type: "rich", flags: 0, content_scan_version: -1 });
+
+    const [nsfw] = shape([{ id: "6", author: { id: "2" }, attachments: [{ flags: 16 | 32 | 8 }], embeds: [{ type: "image", flags: 16 }] }]);
+    assert.equal(nsfw.attachments[0].flags, 32 | 8, "Fluxer's explicit flag doesn't make Discord blur it; spoiler stays");
+    assert.equal(nsfw.attachments[0].content_scan_version, -1, "nor does Discord's missing scan");
+    assert.equal(nsfw.embeds[0].flags, 0);
 
     const pins = shape({ items: [{ message: { id: "1", author: { id: "2" } } }], has_more: false });
     assert.deepEqual(pins.items[0].message.embeds, []);

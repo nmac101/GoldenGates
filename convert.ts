@@ -64,11 +64,14 @@ const animated = (media: any) => {
     url?.searchParams.set("animated", "true");
     return url ? { ...media, proxy_url: url.href } : media;
 };
-const embed = (e: any) => ({ ...e, ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }) });
+// Fluxer gates explicit media itself (its 18+ checks), and Discord never scanned it: without this Discord blurs every
+// Fluxer image as explicit or "not scanned yet". 16, 64, 128: explicit, gore, self-harm; scan version -1: skipped.
+const unscanned = (media: any) => media && { ...media, flags: (media.flags ?? 0) & ~(16 | 64 | 128), content_scan_version: -1 };
+const embed = (e: any) => ({ ...unscanned(e), ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }) });
 
 export const message = (m: any): any => m && {
     components: [], mentions: [], mention_roles: [], attachments: [], embeds: [], ...m,
-    ...(m.attachments && { attachments: m.attachments.map(animated) }),
+    ...(m.attachments && { attachments: m.attachments.map((a: any) => animated(unscanned(a))) }),
     ...(m.embeds && { embeds: m.embeds.map(embed) }),
     // Fluxer's entries have no guild_id, which makes Discord render them as #unknown-channel; it falls back to ChannelStore
     mention_channels: [],
