@@ -11,8 +11,9 @@ import { fetchUserProfile, openInviteModal, sendMessage } from "@utils/discord";
 import { openModal } from "@utils/modal";
 import { Logger } from "@utils/Logger";
 import { PluginNative } from "@utils/types";
-import { findByCodeLazy, findStoreLazy } from "@webpack";
-import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
+import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
+import { applyPalette, GIFEncoder, quantize } from "gifenc";
+import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
 import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
@@ -2131,6 +2132,35 @@ function textForDiscord(content: string) {
     return { text, images };
 }
 
+const lottie = findByPropsLazy("loadAnimation");
+
+/** A Lottie sticker (most of Discord's own ones) drawn into a GIF: Fluxer can't show Lottie, and it has no image link. */
+async function lottieGif(id: string, name: string, size: number) {
+    const res = await fetch(`https://cdn.discordapp.com/stickers/${id}.json`);
+    if (!res.ok) throw new Error(`Sticker ${id}: HTTP ${res.status}`);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    const anim = lottie.loadAnimation({ renderer: "canvas", rendererSettings: { context: ctx, clearCanvas: true }, animationData: await res.json(), autoplay: false, loop: false });
+    const gif = GIFEncoder();
+    try {
+        // about 30 fps: GIF delays go in 10 ms steps and players slow down shorter ones
+        const step = Math.max(1, Math.round(anim.frameRate / 30));
+        const delay = 1000 * step / anim.frameRate;
+        for (let f = 0; f < anim.totalFrames; f += step) {
+            anim.goToAndStop(f, true);
+            const { data } = ctx.getImageData(0, 0, size, size);
+            const palette = quantize(data, 256, { format: "rgba4444", oneBitAlpha: true });
+            const transparentIndex = palette.findIndex(c => c[3] === 0);
+            gif.writeFrame(applyPalette(data, palette, "rgba4444"), size, size, { palette, delay, dispose: 2, transparent: transparentIndex >= 0, transparentIndex: Math.max(0, transparentIndex) });
+        }
+    } finally {
+        anim.destroy();
+    }
+    gif.finish();
+    return new File([gif.bytesView() as Uint8Array<ArrayBuffer>], `${name}.gif`, { type: "image/gif" });
+}
+
 async function download(images: { url: string; name: string; }[]) {
     const seen = new Set<string>();
     const files: File[] = [];
@@ -2185,11 +2215,20 @@ export async function onPreSend(channelId: string, message: { content: string; }
     if (!gateOpen) return;
     const s = linkSettings();
     const stickerIds = options.stickerIds ?? [];
+    let files: Promise<File[]>;
 
     if (ids.has(channelId)) {
         message.content = textForFluxer(channelId, message.content) ?? message.content;
+        const lotties: any[] = [];
         for (const id of [...stickerIds]) {
             const fluxer = ids.has(id);
+            const discord: any = !fluxer && StickersStore.getStickerById(id);
+            // Lottie: no image to link to, so it goes as a GIF file
+            if (discord?.format_type === 3) {
+                lotties.push(discord);
+                stickerIds.splice(stickerIds.indexOf(id), 1);
+                continue;
+            }
             if (fluxer && usableOnFluxer(id, "stickers", channelId)) continue;
             if (fluxer && !s.stickers) continue;
             const sticker: any = fluxer ? guilds.get(communityOf(id, "stickers")!)?.stickers.find((x: any) => x.id === id) : null;
@@ -2197,28 +2236,30 @@ export async function onPreSend(channelId: string, message: { content: string; }
             message.content += `${message.content && !/\s$/.test(message.content) ? " " : ""}${link(url, sticker?.name ?? "sticker", s.maskStickers, s.text)}`;
             stickerIds.splice(stickerIds.indexOf(id), 1);
         }
-        return;
+        if (!lotties.length) return;
+        files = Promise.all(lotties.map(x => lottieGif(x.id, x.name.replace(/\W+/g, "_") || "sticker", s.stickerSize)));
+    } else {
+        // To Discord: Fluxer emoji and stickers are uploaded as images after the text
+        const { text, images } = textForDiscord(message.content);
+        for (const id of [...stickerIds]) {
+            if (!ids.has(id)) continue;
+            const sticker: any = guilds.get(communityOf(id, "stickers")!)?.stickers.find((x: any) => x.id === id);
+            images.push({ url: stickerUrl_(true, id, sticker?.format_type === 4, s.stickerSize), name: sticker?.name?.replace(/\W+/g, "_") || "sticker" });
+            stickerIds.splice(stickerIds.indexOf(id), 1);
+        }
+        if (!images.length) return;
+        message.content = text.replace(/[ \t]{2,}/g, " ").trim();
+        files = download(images);
     }
 
-    // To Discord: Fluxer emoji and stickers are uploaded as images after the text
-    const { text, images } = textForDiscord(message.content);
-    for (const id of [...stickerIds]) {
-        if (!ids.has(id)) continue;
-        const sticker: any = guilds.get(communityOf(id, "stickers")!)?.stickers.find((x: any) => x.id === id);
-        images.push({ url: stickerUrl_(true, id, sticker?.format_type === 4, s.stickerSize), name: sticker?.name?.replace(/\W+/g, "_") || "sticker" });
-        stickerIds.splice(stickerIds.indexOf(id), 1);
-    }
-    if (!images.length) return;
-    message.content = text.replace(/[ \t]{2,}/g, " ").trim();
-
-    const files = download(images).catch(e => {
-        logger.error("Could not fetch the Fluxer emoji or stickers", e);
-        notify(`Could not send the Fluxer emoji or stickers: ${e?.message ?? e}`);
+    files = files.catch(e => {
+        logger.error("Could not fetch the emoji or stickers", e);
+        notify(`Could not send the emoji or stickers: ${e?.message ?? e}`);
         return [];
     });
     // Nothing left to send on its own: the images are the message, as a reply if it was one
     const nothingLeft = !message.content && !stickerIds.length && !options.attachmentsToUpload?.length;
-    files.then(list => list.length ? sendFiles(channelId, list, nothingLeft) : undefined).catch(e => logger.error("Could not upload the Fluxer emoji or stickers", e));
+    files.then(list => list.length ? sendFiles(channelId, list, nothingLeft) : undefined).catch(e => logger.error("Could not upload the emoji or stickers", e));
     if (nothingLeft) return { cancel: true };
 }
 
