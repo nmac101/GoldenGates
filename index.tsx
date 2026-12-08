@@ -488,6 +488,15 @@ export default definePlugin({
             ]
         },
         {
+            // Verification levels: Discord waives them for a phone-verified account, Fluxer doesn't, so in a Fluxer community
+            // the chat bar shows the "member for 10 minutes" (and "account for 5 minutes") countdown instead of letting you type
+            find: '"GuildVerificationStore"',
+            replacement: {
+                match: /(let (\i)=\i\.\i\.getGuild\(\i\).{0,600}?if\(\i&&)(!\i\.isPhoneVerified\(\))/,
+                replace: "$1($3||$self.inFluxer($2.id))"
+            }
+        },
+        {
             // ... and "continue" sticks: the store answers "not agreed" while Discord wants age verification, except for Fluxer
             find: '"GuildNSFWAgreeStore"',
             replacement: {
