@@ -230,6 +230,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     let micId = "";
     let screen: { track: MediaStreamTrack; sender?: RTCRtpSender; } | undefined;
     let { mute, deaf } = o;
+    const speakers = new Set<string>(); // the others the server says speak, shown only while not deafened
     let silence: Uint8Array = new Uint8Array();
     let ownId = "";
     let ping: ReturnType<typeof setInterval>;
@@ -374,6 +375,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         }
         if (gone) {
             participants.delete(id);
+            speakers.delete(identity);
             return o.onSpeaking(identity, false);
         }
         participants.set(id, identity);
@@ -451,7 +453,11 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         else if ((m = getField(data, 10))) {
             for (const s of getFields(m, 1)) {
                 const id = text(getField(s, 1)), identity = participants.get(id);
-                if (identity && id !== ownId) o.onSpeaking(identity, !!getVarint(s, 3));
+                if (!identity || id === ownId) continue;
+                const speaking = !!getVarint(s, 3);
+                if (speaking) speakers.add(identity);
+                else speakers.delete(identity);
+                if (!deaf) o.onSpeaking(identity, speaking);
             }
         }
     }
@@ -483,7 +489,9 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             if (micId) send([[5, [[1, micId], [2, muted]]]]);
         },
         setDeaf(deafened: boolean) {
+            if (deafened === deaf) return;
             deaf = deafened;
+            for (const identity of speakers) o.onSpeaking(identity, !deafened);
             for (const audio of audios) audio.muted = deafened;
         },
         /** Sends the video of `stream` as this connection's screen share, in place of one sent before */
