@@ -165,7 +165,7 @@ test("guild builds the GUILD_CREATE Discord's client expects", () => {
     });
     assert.deepEqual(g.threads.map(c => [c.id, c.flags]), [["9", 0]]);
     assert.equal(g.properties.name, "Fluxer HQ");
-    assert.deepEqual(g.properties.features, []);
+    assert.deepEqual(g.properties.features, ["ROLE_ICONS"]);
     assert.equal(g.data_mode, "full");
     assert.deepEqual(g.channels.map(c => c.id), ["7"]);
     assert.deepEqual(g.roles[0].colors, { primary_color: 0, secondary_color: null, tertiary_color: null });

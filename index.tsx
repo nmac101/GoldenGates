@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -400,6 +400,14 @@ export default definePlugin({
             }
         },
         {
+            // Role icon images, built inline from Discord's CDN like the sticker ones
+            find: 'GLOBAL_ENV.CDN_HOST}/role-icons`',
+            replacement: {
+                match: /function\((\i),(\i)\)\{(?=let\{id:\i,icon:\i\}=\1;)/,
+                replace: "$&const fluxerUrl=$self.roleIconUrl($1,$2);if(fluxerUrl)return fluxerUrl;"
+            }
+        },
+        {
             // Server list icon
             find: "getRecipientId()):null;",
             replacement: {
@@ -551,6 +559,7 @@ export default definePlugin({
             ? <SidebarLink key="fluxer-notes" selected={selected === id} route={`/channels/@me/${id}`} icon={NotesIcon} text="Personal Notes" />
             : null;
     },
+    roleIconUrl,
     stickerUrl,
     saveFolders,
     renderGuildLogo: (id?: string, height?: number) => logoFor(id, { color: "var(--text-default)", height }),

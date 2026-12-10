@@ -1841,6 +1841,10 @@ function patchDiscord() {
         ids.has(e?.id) ? `${media}/emojis/${e.id}.${e.animated ? "gif" : "webp"}?size=${e.size ?? 48}` : original(e));
 }
 
+/** Where a Fluxer role's icon image is, or null for a Discord role. `size` is in CSS pixels. */
+export const roleIconUrl = (r: any, size?: number) => !ids.has(r?.id) || !r.icon || r.icon.startsWith("data:") ? null
+    : `${media}/role-icons/${r.id}/${r.icon}.webp?size=${Math.round((size ?? 64) * devicePixelRatio)}`;
+
 /** Where a Fluxer sticker's image is, or null for one of Discord's. An animated one stays a GIF only when asked to. */
 export const stickerUrl = (s: any, { isPreview = false, size = 160 } = {}) => !ids.has(s?.id) ? null
     : `${media}/stickers/${s.id}.${s.format_type === 4 && !isPreview ? "gif?animated=true&" : "webp?"}size=${size}`;

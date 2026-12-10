@@ -227,7 +227,9 @@ export function channelMoves(channels: { id: string; type: number; position: num
 /** The properties of a guild, without its lists. Also what Discord's GUILD_UPDATE carries. */
 export function guildProperties(g: any) {
     const { roles, channels, emojis, stickers, members, threads, presences, voice_states, properties, ...rest } = g;
-    return { ...GUILD_DEFAULTS, ...(properties ?? rest), id: g.id };
+    const p = { ...GUILD_DEFAULTS, ...(properties ?? rest), id: g.id };
+    // Every Fluxer community has role icons; Discord only draws them in servers with this feature
+    return { ...p, features: [...new Set([...p.features ?? [], "ROLE_ICONS"])] };
 }
 
 /** A Fluxer guild (from READY, GUILD_CREATE or GUILD_SYNC) as the GUILD_CREATE that Discord's client expects. */
