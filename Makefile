@@ -21,7 +21,8 @@ inject: build
 restart:
 	-pkill -x Discord
 	while pgrep -x Discord >/dev/null; do sleep 0.2; done
-	setsid discord >/dev/null 2>&1 < /dev/null &
+	# from the desktop session's environment, so it starts from shells without a display too
+	systemd-run --user --collect -q discord
 
 test:
 	node --test
