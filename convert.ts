@@ -84,6 +84,11 @@ export const message = (m: any): any => m && {
     // Discord's sticker formats: 1 PNG, 4 GIF
     ...(m.stickers && { sticker_items: m.stickers.map((s: any) => ({ id: s.id, name: s.name, format_type: s.animated ? 4 : 1 })) }),
     ...(m.referenced_message && { referenced_message: message(m.referenced_message) }),
+    // Fluxer lists everyone rung as a new call's participants, Discord only who joined; its notification text for a
+    // call that you joined throws, and takes the rest of the message's dispatch with it
+    ...(m.type === 3 && m.call && m.call.ended_timestamp == null && m.author && { call: { ...m.call, participants: [m.author.id] } }),
+    // Fluxer names nobody when an account that was deleted leaves a group; Discord's notification text needs who left
+    ...(m.type === 2 && !m.mentions?.length && m.author && { mentions: [m.author] }),
     // A forwarded message. Fluxer puts its fields on the snapshot itself, Discord under `message`, and Discord's
     // client throws on a snapshot without one.
     ...(m.message_snapshots && { message_snapshots: m.message_snapshots.map((s: any) => ({ message: message({ type: 0, ...(s.message ?? s) }) })) })

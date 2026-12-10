@@ -359,7 +359,11 @@ function onGuildEvent(t: string, raw: any): boolean {
     if (!cache) return raw.guild_id != null;
     if (raw.user?.id === selfId && t === "PRESENCE_UPDATE" || raw.user_id === selfId && t === "TYPING_START") return true;
 
-    if (t === "PASSIVE_UPDATES") raw = { guild_id: guildId, channels: Object.entries(raw.channels ?? {}).map(([id, last_message_id]) => ({ id, last_message_id })) };
+    if (t === "PASSIVE_UPDATES") {
+        // who joined or left a voice channel, for a large community not on screen
+        for (const v of raw.voice_states ?? []) onVoiceState({ ...v, guild_id: guildId });
+        raw = { guild_id: guildId, channels: Object.entries(raw.channels ?? {}).map(([id, last_message_id]) => ({ id, last_message_id })) };
+    }
     const d = fix(raw);
     const setChannelOf = (c: any) => guildChannels.set(c.id, { guildId, overwrites: c.permission_overwrites ?? [] });
 
@@ -1004,6 +1008,14 @@ function onDispatch(t: string, raw: any) {
     if (!raw) return;
     if (t === "USER_PINNED_DMS_UPDATE") return setPinned(Array.isArray(raw) ? raw : []);
     if (t === "USER_GUILD_SETTINGS_UPDATE") return setNotificationSettings(raw);
+    // Your Fluxer profile or subscription changed in a Fluxer app
+    if (t === "USER_UPDATE") {
+        if (raw.id !== selfId) return;
+        fluxerSelf = raw;
+        plutonium = (raw.premium_type ?? 0) > 0;
+        return addFluxerSelfUser(raw);
+    }
+    if (t === "USER_NOTE_UPDATE") return ids.has(raw.id) && dispatch(t, fix({ id: raw.id, note: raw.note ?? "" }));
     if (t === "USER_SETTINGS_UPDATE") {
         readPrefs(raw.synced_preferences);
         if (!raw.guild_folders) return;
@@ -1065,7 +1077,7 @@ function onDispatch(t: string, raw: any) {
             return dispatch(t, { channelId, messageId: d.message_id, userId: d.user_id, emoji: d.emoji, reactionType: 0 });
         case "MESSAGE_ACK":
             readStates.set(channelId, { message_id: d.message_id, mention_count: d.mention_count ?? 0 });
-            return dispatch(t, { channelId, messageId: d.message_id, manual: d.manual, newMentionCount: d.mention_count, version: d.version });
+            return dispatch(t, { channelId, messageId: d.message_id, manual: d.manual, newMentionCount: d.mention_count, version: Number(d.version ?? 0) });
         case "TYPING_START":
             if (d.user_id !== me().id) dispatch(t, { channelId, userId: d.user_id });
             return;
@@ -1114,6 +1126,8 @@ function connect(gateway: string) {
     const sock = ws = new WebSocket(url);
     fluxerSockets.add(sock);
     const send = (op: number, d: unknown) => sock.readyState === WebSocket.OPEN && sock.send(JSON.stringify({ op, d }));
+    // A connection that died without closing (sleep, a network change) shows as an unanswered heartbeat
+    let acked = true;
     const identify = () => {
         seq = sessionId = null;
         gateOpen = false;
@@ -1135,9 +1149,21 @@ function connect(gateway: string) {
         switch (op) {
             case 10: // Hello
                 clearInterval(heartbeat);
-                heartbeat = setInterval(() => send(1, seq), d.heartbeat_interval);
+                acked = true;
+                heartbeat = setInterval(() => {
+                    if (!acked) {
+                        // a dead connection may take long to report its close, so it is treated as closed now
+                        const { onclose } = sock;
+                        sock.onclose = null;
+                        sock.close(4000); // resumable, see op 7
+                        return onclose?.call(sock, new CloseEvent("close", { code: 4000 }));
+                    }
+                    acked = false;
+                    send(1, seq);
+                }, d.heartbeat_interval);
                 return sessionId ? send(6, { token, session_id: sessionId, seq }) : identify();
             case 1: return send(1, seq);
+            case 11: return void (acked = true);
             case 7: return sock.close(4000); // Reconnect: any code but 1000/1001 keeps the session resumable
             case 9: return identify(); // Invalid Session
             case 12: // a voice join was refused
@@ -1269,8 +1295,13 @@ export const editingFluxerProfile = () => !!fluxerSelf && editedProfile === self
  * banner). Discord builds these for its own CDN, which doesn't have them, and the URL would carry the Fluxer ID.
  */
 export function fluxerBanner({ id, guildId, banner, canAnimate, size = 512 }: any) {
-    const owner = guildId != null ? fluxerSelf && guildId === selfId && selfId : gateOpen && ids.has(id) && id;
-    return owner && banner ? `${media}/banners/${owner}/${banner}.${canAnimate && banner.startsWith("a_") ? "gif" : "webp"}?size=${size}` : undefined;
+    if (!banner) return;
+    const file = `${mediaFile(banner, canAnimate)}?size=${size}`;
+    if (fluxerSelf && guildId === selfId) return `${media}/banners/${selfId}/${file}`;
+    if (!gateOpen) return;
+    // a member's banner in a Fluxer community; yours there is your Fluxer account's
+    if (guildId != null) return ids.has(guildId) ? `${media}/guilds/${guildId}/users/${id === me().id ? selfId : id}/banners/${file}` : undefined;
+    return ids.has(id) ? `${media}/banners/${id}/${file}` : undefined;
 }
 
 /** Your Fluxer account as a member of that server, and as its server profile */
@@ -1335,9 +1366,12 @@ async function saveSelf(part: string, body: any) {
     return { ...res, body: part === "members" ? selfMember(res.body) : selfMemberProfile(res.body) };
 }
 
+/** An image's file on Fluxer's media proxy, which animates an `a_` image unless it is asked for without the prefix */
+const mediaFile = (hash: string, animate?: boolean) => animate && hash.startsWith("a_") ? `${hash}.gif` : `${hash.replace(/^a_/, "")}.webp`;
+
 function fluxerSelfAvatar(size = 128, animate = false) {
     const hash = fluxerSelf?.avatar;
-    return hash ? `${media}/avatars/${selfId}/${hash}.${animate && hash.startsWith("a_") ? "gif" : "webp"}?size=${size}`
+    return hash ? `${media}/avatars/${selfId}/${mediaFile(hash, animate)}?size=${size}`
         : `${staticCdn}/avatars/${BigInt(selfId) % 6n}.png`;
 }
 
@@ -1353,7 +1387,6 @@ const fluxerApps = new Set<string>();
 
 /** The code of a Fluxer invite link, or null */
 export function fluxerInviteCode(link: string) {
-    if (++dbgCode <= 5 || dbgCode % 5000 === 0) Native.debugLog(`fluxerInviteCode #${dbgCode} ${String(link).replace(/\d{15,}/g, "<id>").slice(0, 80)}`);
     const url = URL.parse(link);
     if (!url || !/^https?:$/.test(url.protocol)) return null;
     const host = url.host.replace(/^www\./, "");
@@ -1365,8 +1398,7 @@ export function fluxerInviteCode(link: string) {
 }
 
 /** Where an invite's link points: Fluxer's invite host for a Fluxer invite */
-let dbgHost = 0, dbgCode = 0;
-export const inviteHostFor = (code: string) => { if (++dbgHost <= 5 || dbgHost % 5000 === 0) Native.debugLog(`inviteHostFor #${dbgHost} ${String(code).slice(0, 20)} fluxer=${fluxerInvites.has(code)}`); return fluxerInvites.has(code) && inviteHost ? inviteHost : window.GLOBAL_ENV.INVITE_HOST; };
+export const inviteHostFor = (code: string) => fluxerInvites.has(code) && inviteHost ? inviteHost : window.GLOBAL_ENV.INVITE_HOST;
 
 const inviteToDiscord = (i: any) => {
     if (typeof i?.code === "string") fluxerInvites.add(i.code);
@@ -1479,6 +1511,9 @@ const RESPONSES: [RegExp, (body: any, path: string) => any][] = [
     [/^\/stickers\/\d+$/, s => sticker(s, s.guild_id)],
     [/^\/(invites\/[\w-]+|channels\/\d+\/invites|guilds\/\d+\/invites)$/, inviteToDiscord],
     [/^\/users\/@me\/guilds\/\d+\/settings$/, guildSettings],
+    // Discord drops a note whose answer doesn't name the user it is about
+    [/^\/users\/@me\/notes\/\d+$/, (b, path) => ({ note_user_id: path.split("/").pop(), ...b })],
+    [/^\/users\/\d+\/relationships$/, b => b.mutual_friends ?? []],
     // Thread lists, forum search and the first messages of forum posts
     [/^\/(channels\/\d+(\/users\/@me)?\/threads\/.+|guilds\/\d+\/threads\/active)$/, b => ({ first_messages: [], ...b, threads: b.threads ?? [], members: b.members ?? [] })],
     [/^\/channels\/\d+\/post-data$/, b => ({
@@ -1546,7 +1581,6 @@ function scrubSettings(type: number, base64: string) {
 
 // Mirrors Discord's own request function: resolves with the response, rejects with it when the status is an error
 async function request(method: string, req: any, callback?: (res: any) => void) {
-    if (/invite/.test(req.url)) Native.debugLog(`request ${method} ${String(req.url).replace(/\d{15,}/g, "<id>")} body=${JSON.stringify(req.body ?? null).replace(/\d{15,}/g, "<id>").slice(0, 200)}`);
     const mine = me().id;
     const toFluxer = (s: string) => s.replaceAll(mine, selfId);
     const path = toFluxer(req.url)
@@ -1643,12 +1677,15 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     // A new forum post carries its first message, and that message its files
     if (body?.message) body = { ...body, message: await takeFiles(body.message) };
 
+    // Discord lists mutual friends on their own, Fluxer in the profile
+    const mutualOf = method === "get" && path.match(/^\/users\/(\d+)\/relationships$/)?.[1];
+
     let res: any;
     try {
         const { status, text } = await Native.request(
             token,
             befriend || search ? "POST" : method === "del" ? "DELETE" : method.toUpperCase(),
-            search ? "/search/messages" : query ? `${path}?${query}` : path,
+            search ? "/search/messages" : mutualOf ? `/users/${mutualOf}/profile?with_mutual_friends=true` : query ? `${path}?${query}` : path,
             body == null ? undefined : toFluxer(JSON.stringify(body)),
             files
         );
@@ -1685,6 +1722,18 @@ function settle(req: any, callback: ((res: any) => void) | undefined, res: any) 
     if (res.ok) return res;
     throw req.rejectWithError ? Object.assign(new Error(res.body?.message ?? `HTTP ${res.status}`), res) : res;
 }
+
+// What Discord's client asks Discord about a Fluxer community or user that only Discord has (power-ups, app identities,
+// the activity feed, ...). Fluxer answers 404 and the guard refuses the rest, errors nothing catches (and the activity
+// feed asks again and again), so they get the answer Discord gives for a server or user without any.
+const DISCORD_ONLY: [string, RegExp, unknown][] = [
+    ["get", /^\/guilds\/\d+\/(powerups|entitlements|integrations)$/, []],
+    ["post", /^\/guilds\/\d+\/migrate-command-scope$/, {}],
+    ["get", /^\/store\/published-listings\/skus$/, []],
+    ["get", /^\/content-inventory\/users\/\d+\/outbox$/, { entries: [] }],
+    ["get", /^\/users\/\d+\/application-identities$/, { identities: [] }],
+    ["get", /^\/streams\/[^/]+\/preview$/, { url: null }]
+];
 
 // A request for Discord that names a Fluxer ID outside its path (muting a Fluxer DM, synced settings, ...) is answered
 // here. The main process would cancel it anyway, but Discord retries what looks like a network error.
@@ -1746,6 +1795,14 @@ function patchDiscord() {
                 req = r = { ...r, url: `${path}?${new URLSearchParams([...new URLSearchParams(query)].filter(([, value]) => !ids.has(value)))}` };
             }
             if (method === "get" && fluxerSelf && r.url === `/users/${me().id}/profile` && r.query?.guild_id === selfId) return selfProfile(original, r, callback);
+            // Your Discord profile, opened in a Fluxer community: Discord's answer without the community
+            if (method === "get" && r.url === `/users/${me().id}/profile` && ids.has(r.query?.guild_id)) {
+                const { guild_id, ...query } = r.query;
+                req = r = { ...r, query };
+            }
+            const discordOnly = typeof r.url === "string" && leaksJson([r.url, r.query])
+                && DISCORD_ONLY.find(([m, route]) => m === method && route.test(r.url.split("?")[0]));
+            if (discordOnly) return Promise.resolve().then(() => settle(r, callback, { ok: true, status: 200, headers: {}, body: structuredClone(discordOnly[2]), text: "" }));
             if (isFluxer(r)) return request(method, r, callback);
             return leaksJson([r.url, r.query, r.body, r.headers]) ? refuse(r, callback) : original(req, callback);
         });
@@ -1827,29 +1884,29 @@ function patchDiscord() {
     });
 
     // Fluxer's media proxy serves Discord's CDN paths, except that group DM icons live with guild icons
-    const ext = (hash: string, animated?: boolean) => animated && hash.startsWith("a_") ? "gif" : "webp";
     patch(IconUtils, "getUserAvatarURL", original => (user: any, animated?: boolean, size = 128, ...rest: any[]) =>
         !ids.has(user?.id) ? original(user, animated, size, ...rest)
-            : user.avatar ? `${media}/avatars/${user.id}/${user.avatar}.${ext(user.avatar, animated)}?size=${size}`
+            : user.avatar ? `${media}/avatars/${user.id}/${mediaFile(user.avatar, animated)}?size=${size}`
                 // Fluxer's six default avatars, not Discord's
                 : `${staticCdn}/avatars/${BigInt(user.id) % 6n}.png`);
     patch(IconUtils, "getChannelIconURL", original => (c: any) =>
-        c?.icon && ids.has(c.id) ? `${media}/icons/${c.id}/${c.icon}.webp?size=${c.size ?? 128}` : original(c));
+        c?.icon && ids.has(c.id) ? `${media}/icons/${c.id}/${mediaFile(c.icon)}?size=${c.size ?? 128}` : original(c));
     patch(IconUtils, "getGuildIconURL", original => (g: any) =>
-        g?.icon && ids.has(g.id) ? `${media}/icons/${g.id}/${g.icon}.${ext(g.icon, g.canAnimate)}?size=${g.size ?? 128}` : original(g));
+        g?.icon && ids.has(g.id) ? `${media}/icons/${g.id}/${mediaFile(g.icon, g.canAnimate)}?size=${g.size ?? 128}` : original(g));
     patch(IconUtils, "getGuildBannerURL", original => (g: any, animated?: boolean) =>
-        g?.banner && ids.has(g.id) ? `${media}/banners/${g.id}/${g.banner}.${ext(g.banner, animated)}?size=512` : original(g, animated));
+        g?.banner && ids.has(g.id) ? `${media}/banners/${g.id}/${mediaFile(g.banner, animated)}?size=512` : original(g, animated));
     patch(IconUtils, "getGuildMemberAvatarURLSimple", original => (m: any) =>
         m?.avatar && ids.has(m.guildId)
             // your Fluxer profile, edited as a server profile, has your account's avatar
-            ? `${media}/${m.guildId === selfId ? `avatars/${selfId}` : `guilds/${m.guildId}/users/${m.userId}/avatars`}/${m.avatar}.${ext(m.avatar, m.canAnimate)}?size=${m.size ?? 128}`
+            ? `${media}/${m.guildId === selfId ? `avatars/${selfId}` : `guilds/${m.guildId}/users/${m.userId === me().id ? selfId : m.userId}/avatars`}/${mediaFile(m.avatar, m.canAnimate)}?size=${m.size ?? 128}`
             : original(m));
     patch(IconUtils, "getApplicationIconURL", original => (a: any) => {
         const icon = appIcons.get(a?.id);
         return icon?.avatar ? `${media}/avatars/${icon.userId}/${icon.avatar}.webp?size=${a.size ?? 64}` : original(a);
     });
     patch(IconUtils, "getEmojiURL", original => (e: any) =>
-        ids.has(e?.id) ? `${media}/emojis/${e.id}.${e.animated ? "gif" : "webp"}?size=${e.size ?? 48}` : original(e));
+        // Fluxer's media proxy only animates an emoji when asked to
+        ids.has(e?.id) ? `${media}/emojis/${e.id}.${e.animated ? "gif?animated=true&" : "webp?"}size=${e.size ?? 48}` : original(e));
 }
 
 /** Where a Fluxer role's icon image is, or null for a Discord role. `size` is in CSS pixels. */
@@ -1954,7 +2011,8 @@ async function syncGifs() {
         // from Fluxer, the GIF provider's own address, which Discord can show without Fluxer; for a copy, Discord's original
         const { format, width, height } = g;
         const src = discord[url] ? g.src : stored.hosted?.[url] ? url : (g.rawSrc || g.src);
-        return [url, { format, src, width, height, order: onDiscord.length - i }];
+        // Discord's proto can't save a favorite without its categories, and those of its own favorites are kept
+        return [url, { categoryIds: [], ...discord[url], format, src, width, height, order: onDiscord.length - i }];
     }));
     const key = (gifs: Record<string, { order: number; }>) => JSON.stringify(Object.entries(gifs).map(([url, g]) => [url, g.order]).sort());
     if (key(next) !== key(discord) || JSON.stringify(all) !== JSON.stringify(fluxerList)) {
@@ -2003,7 +2061,7 @@ export function withFluxerGifs(discord: Record<string, { order: number; }>) {
     if (!only.length) return discord;
     if (gifCache?.[0] === discord && gifCache[1] === fluxerGifs) return gifCache[2];
     const order = stored.gifs ?? [];
-    const merged = { ...discord, ...Object.fromEntries(only.map((url, i) => [url, { ...fluxerGifs[url], order: order.includes(url) ? order.length - order.indexOf(url) : -1 - i }])) };
+    const merged = { ...discord, ...Object.fromEntries(only.map((url, i) => [url, { ...fluxerGifs[url], categoryIds: [], order: order.includes(url) ? order.length - order.indexOf(url) : -1 - i }])) };
     gifCache = [discord, fluxerGifs, merged];
     return merged;
 }
@@ -2107,7 +2165,7 @@ const usableOnFluxer = (id: string, kind: "emojis" | "stickers", channelId: stri
 
 const link = (url: string, name: string, masked: boolean, text: string) => masked ? `[${text.replaceAll("{{NAME}}", name)}](${url})` : url;
 const emojiUrl = (fluxer: boolean, e: { id: string; name: string; animated: boolean; }, size: number) =>
-    `${fluxer ? media : "https://cdn.discordapp.com"}/emojis/${e.id}.${e.animated ? "gif" : "webp"}?size=${size}&name=${encodeURIComponent(e.name)}&lossless=true`;
+    `${fluxer ? media : "https://cdn.discordapp.com"}/emojis/${e.id}.${e.animated ? "gif" : "webp"}?size=${size}&name=${encodeURIComponent(e.name)}&lossless=true${fluxer && e.animated ? "&animated=true" : ""}`;
 const stickerUrl_ = (fluxer: boolean, id: string, animated: boolean, size: number) =>
     fluxer ? `${media}/stickers/${id}.${animated ? "gif?animated=true&" : "webp?"}size=${size}` : `https://media.discordapp.net/stickers/${id}.webp?size=${size}`;
 

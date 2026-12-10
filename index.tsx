@@ -173,11 +173,11 @@ export default definePlugin({
                 },
                 {
                     // A full profile's tabs: no board, activity or wishlist on a Fluxer profile, and no tab row when none is left
-                    match: /\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,items:(\i),/,
+                    match: /\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,(?:modalKey:\i,)?items:(\i),/,
                     replace: "$self.fluxerProfileTabs($3,$1.id,$2).length>0&&$&"
                 },
                 {
-                    match: /(\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,items:)(\i),/,
+                    match: /(\(0,\i\.jsx\)\(\i,\{user:(\i),currentUser:\i,displayProfile:\i,guildId:(\i),channelId:\i,(?:modalKey:\i,)?items:)(\i),/,
                     replace: "$1$self.fluxerProfileTabs($4,$2.id,$3),"
                 },
                 {
@@ -242,7 +242,8 @@ export default definePlugin({
             find: '"PrivateChannelRecipientsInvite"',
             replacement: [
                 {
-                    match: /\(0,\i\.\i\)\(\{useNitroCapExperiment:!0\}\)/g,
+                    // the limit (Discord's 10, or 25 for its staff); the module's only argumentless call of an `.A`
+                    match: /\(0,\i\.A\)\(\)/g,
                     // parenthesised: one site is `return(0,x.y)(...)`, and `return$self` would be one identifier
                     replace: "($self.groupDmLimitFor(this,$&))"
                 },

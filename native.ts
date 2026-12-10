@@ -242,8 +242,3 @@ export async function request(
     });
     return { status: res.status, text: await res.text() };
 }
-
-// TEMP DEBUG: written synchronously from the main process, so it survives a frozen window
-export function debugLog(_: IpcMainInvokeEvent, line: string) {
-    appendFileSync(join(DATA_DIR, "fluxerBridge-debug.log"), `${new Date().toISOString()} ${line}\n`);
-}

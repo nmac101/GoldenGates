@@ -96,6 +96,14 @@ test("shape fills in what Discord expects on messages", () => {
     assert.equal(nsfw.attachments[0].content_scan_version, -1, "nor does Discord's missing scan");
     assert.equal(nsfw.embeds[0].flags, 0);
 
+    const [ringing, ended] = shape([
+        { id: "8", type: 3, author: { id: "2" }, call: { participants: ["2", "9"], ended_timestamp: null } },
+        { id: "9", type: 3, author: { id: "2" }, call: { participants: ["2", "9"], ended_timestamp: "2026-01-01T00:00:00Z" } }
+    ]);
+    assert.deepEqual(ringing.call.participants, ["2"], "a new call has only its caller in it, as on Discord");
+    assert.deepEqual(ended.call.participants, ["2", "9"]);
+    assert.deepEqual(shape({ id: "10", type: 2, author: { id: "2" }, mentions: [] }).mentions, [{ id: "2" }], "who left a group");
+
     const pins = shape({ items: [{ message: { id: "1", author: { id: "2" } } }], has_more: false });
     assert.deepEqual(pins.items[0].message.embeds, []);
     assert.deepEqual(shape({ token: null }), { token: null });
