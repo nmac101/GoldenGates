@@ -318,10 +318,13 @@ const applyReadState = (channel_id: string) => receive("MESSAGE_ACK", { channel_
 // Your notification settings of each community (level, mute, overrides per channel), in Discord's form. Discord forgets
 // them with every READY of its own, so they go in again with each community.
 const notificationSettings = new Map<string, any>();
+// The DMs' channel overrides as Fluxer has them, kept apart: given to Discord, they would replace its own DMs' settings
+let dmOverrides: Record<string, any> = {};
 const applyNotificationSettings = (guildId: string) =>
     notificationSettings.has(guildId) && dispatch("USER_GUILD_SETTINGS_FULL_UPDATE", { userGuildSettings: [notificationSettings.get(guildId)] });
 function setNotificationSettings(s: any) {
-    if (!s?.guild_id) return; // the DMs' settings (guild_id null) would replace Discord's own
+    if (s && !s.guild_id) dmOverrides = s.channel_overrides ?? {};
+    if (!s?.guild_id) return;
     notificationSettings.set(s.guild_id, guildSettings(fix(s)));
     if (guilds.has(s.guild_id)) applyNotificationSettings(s.guild_id);
 }
@@ -925,6 +928,7 @@ function forget() {
     guildChannels.clear();
     readStates.clear();
     notificationSettings.clear();
+    dmOverrides = {};
     pinned.clear();
     clearVoice(false);
     folders = [];
@@ -979,6 +983,7 @@ function onReady(d: any) {
     fix(d.read_states ?? []); // records their IDs
     for (const r of d.read_states ?? []) if (r.last_message_id) readStates.set(r.id, { message_id: r.last_message_id, mention_count: r.mention_count ?? 0 });
     notificationSettings.clear();
+    dmOverrides = {};
     (d.user_guild_settings ?? []).forEach(setNotificationSettings); // applied as each community comes in
     inject();
 
@@ -1484,11 +1489,12 @@ const RESPONSES: [RegExp, (body: any, path: string) => any][] = [
 
 const DM_SETTINGS = "/users/@me/guilds/@me/settings";
 
-// Discord saves only the fields of a channel's notification settings that changed. Fluxer wants all of them every
-// time, so the rest comes from what Discord has for the channel right now.
-function wholeOverride(guildId: string | null, channelId: string, changed: any) {
-    const { collapsed, message_notifications, muted, mute_config } = (UserGuildSettingsStore as any).getChannelOverrides(guildId)?.[channelId] ?? {};
-    return { collapsed: collapsed ?? false, message_notifications: message_notifications ?? 3, muted: muted ?? false, mute_config: mute_config ?? null, ...changed };
+// Discord saves only the channels, and the fields of them, that changed. Fluxer replaces every override with the map it
+// is sent, each one whole, so the rest comes from `current`: the overrides as they are now.
+function allOverrides(current: Record<string, any>, changed: Record<string, any>) {
+    const whole = ({ collapsed, message_notifications, muted, mute_config }: any = {}, more: any = {}) =>
+        ({ collapsed: collapsed ?? false, message_notifications: message_notifications ?? 3, muted: muted ?? false, mute_config: mute_config ?? null, ...more });
+    return Object.fromEntries([...new Set([...Object.keys(current), ...Object.keys(changed)])].map(id => [id, whole(current[id], changed[id])]));
 }
 
 /**
@@ -1499,13 +1505,18 @@ function wholeOverride(guildId: string | null, channelId: string, changed: any) 
 function saveDmSettings(body: any) {
     const all = Object.entries<any>(body.channel_overrides ?? {});
     const failed = (e: unknown) => logger.error("Failed to save DM settings to Fluxer", e);
+    const changed: Record<string, any> = {};
     for (const [id, { flags, ...rest }] of all.filter(([id]) => ids.has(id))) {
         const pin = typeof flags === "number" ? (flags & FAVORITED) !== 0 : pinned.has(id);
         if (pin !== pinned.has(id)) {
             pin ? pinned.add(id) : pinned.delete(id);
             Native.request(token, pin ? "PUT" : "DELETE", `/users/@me/channels/${id}/pin`).catch(failed);
         }
-        if (Object.keys(rest).length) Native.request(token, "PATCH", DM_SETTINGS, JSON.stringify({ channel_overrides: { [id]: wholeOverride(null, id, rest) } })).catch(failed);
+        if (Object.keys(rest).length) changed[id] = rest;
+    }
+    if (Object.keys(changed).length) {
+        dmOverrides = allOverrides(dmOverrides, changed);
+        Native.request(token, "PATCH", DM_SETTINGS, JSON.stringify({ channel_overrides: dmOverrides })).catch(failed);
     }
     return { ...body, channel_overrides: Object.fromEntries(all.filter(([id]) => !ids.has(id))) };
 }
@@ -1601,7 +1612,7 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     // The notification settings of a community's channels
     const settingsOf = path.match(/^\/users\/@me\/guilds\/(\d+)\/settings$/)?.[1];
     if (method === "patch" && settingsOf && body?.channel_overrides) {
-        body = { ...body, channel_overrides: Object.fromEntries(Object.entries<any>(body.channel_overrides).map(([id, o]) => [id, wholeOverride(settingsOf, id, o)])) };
+        body = { ...body, channel_overrides: allOverrides((UserGuildSettingsStore as any).getChannelOverrides(settingsOf) ?? {}, body.channel_overrides) };
     }
 
     // Discord asks where to upload each file. It is told a place that the `put` wrapper below answers.
