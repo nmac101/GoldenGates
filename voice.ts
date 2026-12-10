@@ -185,6 +185,32 @@ const PUBLISHER = 0, SUBSCRIBER = 1;
 const AUDIO = 0, VIDEO = 1;
 const CAMERA = 1, MICROPHONE = 2, SCREEN_SHARE = 3, SCREEN_SHARE_AUDIO = 4;
 
+// The microphone counts as speaking above -40 dB (LiveKit's servers use -35), and until it was quiet for HOLD ms
+const LOUD = 0.01, HOLD = 300;
+
+/** Calls `onChange` when `track` starts or stops being loud; returns what stops listening */
+function listen(track: MediaStreamTrack, onChange: (speaking: boolean) => void) {
+    const ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    ctx.createMediaStreamSource(new MediaStream([track])).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    let speaking = false, loudAt = -HOLD;
+    const timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(samples);
+        let sum = 0;
+        for (const x of samples) sum += x * x;
+        const now = performance.now();
+        if (Math.sqrt(sum / samples.length) > LOUD) loudAt = now;
+        if (now - loudAt < HOLD !== speaking) onChange(speaking = !speaking);
+    }, 20);
+    return () => {
+        clearInterval(timer);
+        ctx.close();
+        if (speaking) onChange(false);
+    };
+}
+
 /** Joins the room of a websocket opened on `voiceUrl`. */
 export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     ws.binaryType = "arraybuffer";
@@ -200,6 +226,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     const audios = new Set<HTMLAudioElement>();
     let peers: Record<number, ReturnType<typeof peer>> = {};
     let mic: MediaStreamTrack | undefined;
+    let unlisten = () => { };
     let micId = "";
     let screen: { track: MediaStreamTrack; sender?: RTCRtpSender; } | undefined;
     let { mute, deaf } = o;
@@ -222,6 +249,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             const t = tracks.get(trackId);
             if (t?.type === VIDEO) o.onVideo(t.identity, null, t.source === CAMERA);
         }
+        unlisten();
         mic?.stop();
         screen?.track.stop();
         for (const audio of audios) audio.srcObject = null;
@@ -387,6 +415,9 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             [mic] = stream.getAudioTracks();
             if (closed) return mic.stop();
             mic.enabled = !mute;
+            // Our own speaking is told from here: the server's reports of it come late
+            const self = participants.get(ownId);
+            if (self) unlisten = listen(mic, speaking => o.onSpeaking(self, speaking));
             micId = await announce(mic.id, [[2, "microphone"], [6, mute], [8, MICROPHONE]]);
             if (closed) return;
             const { sender } = peers[PUBLISHER].pc.addTransceiver(mic, { direction: "sendonly" });
@@ -419,8 +450,8 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         } else if (getField(data, 8)) fail("the voice server ended it");
         else if ((m = getField(data, 10))) {
             for (const s of getFields(m, 1)) {
-                const identity = participants.get(text(getField(s, 1)));
-                if (identity) o.onSpeaking(identity, !!getVarint(s, 3));
+                const id = text(getField(s, 1)), identity = participants.get(id);
+                if (identity && id !== ownId) o.onSpeaking(identity, !!getVarint(s, 3));
             }
         }
     }
