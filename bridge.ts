@@ -717,13 +717,19 @@ function onCall(t: string, raw: any, madeUp = false) {
         return receive(t, d);
     }
     calls.set(d.channel_id, madeUp);
+    const states = t === "CALL_CREATE" ? (raw.voice_states ?? []).map(voiceState).filter(Boolean) : undefined;
+    // Discord maps each person rung to who rings them, and its incoming call popup shows that person. Fluxer only
+    // lists who is rung: the one ringing is someone in the call, or else another person in the chat.
+    const inCall = [...voiceStates.values()].filter(v => v.channel_id === d.channel_id).map(v => v.user_id);
+    const others = (channels.get(d.channel_id)?.recipients ?? []).map((u: any) => u.id);
+    const ringer = (rung: string) => inCall.find(id => id !== rung) ?? others.find((id: string) => id !== rung) ?? null;
     receive(t, {
         channel_id: d.channel_id,
         message_id: d.message_id,
         // Discord takes a call without a region for one that hasn't started
         region: d.region ?? "fluxer",
-        ongoing_rings: Object.fromEntries((d.ringing ?? []).map((id: string) => [id, {}])),
-        ...(t === "CALL_CREATE" && { voice_states: (raw.voice_states ?? []).map(voiceState).filter(Boolean) })
+        ongoing_rings: Object.fromEntries((d.ringing ?? []).map((id: string) => [id, ringer(id)])),
+        ...(states && { voice_states: states })
     });
 }
 
@@ -1973,12 +1979,13 @@ const hostingFailed = new Set<string>();
 async function hostOnFluxer(urls: string[], discord: Record<string, FavoriteGif>) {
     const todo = urls.filter(url => onDiscordCdn(url) && discord[url] && !stored.hosted?.[url] && !hostingFailed.has(url));
     if (!todo.length) return true;
-    // Discord's attachment addresses expire; old favorites keep the address they had when saved
-    const res = await RestAPI.post({ url: "/attachments/refresh-urls", body: { attachment_urls: todo.map(url => discord[url].src) } }).catch(() => null);
+    // Discord's attachment addresses expire; old favorites keep the address they had when saved. The favorite's own
+    // address is the one refreshed: its image may be a proxy's copy (Discord's or Fluxer's), which Fluxer can't fetch.
+    const res = await RestAPI.post({ url: "/attachments/refresh-urls", body: { attachment_urls: todo } }).catch(() => null);
     const fresh = new Map<string, string>((res?.body?.refreshed_urls ?? []).map((r: any) => [r.original, r.refreshed]));
     for (const url of todo) {
         const src = discord[url].src;
-        const made = await Native.request(token, "POST", "/users/@me/memes", JSON.stringify({ url: fresh.get(src) || src }));
+        const made = await Native.request(token, "POST", "/users/@me/memes", JSON.stringify({ url: fresh.get(url) || src }));
         if (made.status === 429) {
             scheduleGifSync((Number(JSON.parse(made.text).retry_after) || 60) * 1000);
             return false;
