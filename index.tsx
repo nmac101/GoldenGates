@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -297,6 +297,14 @@ export default definePlugin({
             }
         },
         {
+            // Message and channel links in messages: a Fluxer one gets Discord's channel/message pill, like a discord.com one
+            find: 'requiredFirstCharacters:["h"],match(',
+            replacement: {
+                match: /(requiredFirstCharacters:\["h"\],match\((\i)\)\{let \i=)(\i\.\i)\.exec\(\2\)/,
+                replace: "$1$self.matchMessageLink($3,$2)"
+            }
+        },
+        {
             // Clicking a link: Fluxer invites, message links and bot install links open in Discord
             find: "trackAnnouncementMessageLinkClicked({",
             replacement: {
@@ -540,6 +548,7 @@ export default definePlugin({
     fluxerInviteCode,
     inviteHostFor,
     openFluxerLink,
+    matchMessageLink,
     channelLink,
     withPlutonium,
     sendGifAcross,

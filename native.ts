@@ -110,6 +110,8 @@ export async function discover(_: IpcMainInvokeEvent, instance: string) {
         gateway: String(endpoints.gateway), media: String(endpoints.media), staticCdn: String(endpoints.static_cdn ?? endpoints.media),
         // where invite links and the web app (bot install links) live
         invite: String(endpoints.invite ?? ""), webapp: String(endpoints.webapp ?? endpoints.marketing ?? instance),
+        // the web app itself is served with its API (web.fluxer.app), and Fluxer's own "copy link" points there
+        webClient: String(endpoints.api ?? instance),
         // people in a group DM, you included: the instance's default limit, else Fluxer's documented default
         groupDmLimit: Number(rule("default").max_group_dm_recipients) || 50,
         // message length without and with Plutonium, else Fluxer's own defaults

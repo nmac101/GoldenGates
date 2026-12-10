@@ -1388,6 +1388,8 @@ function fluxerSelfAvatar(size = 128, animate = false) {
 // lists your Fluxer communities and installs the bot through Fluxer.
 
 let inviteHost = "", webHost = "";
+// every host a Fluxer message or channel link can have: the web app's and the one links are copied with
+let webHosts: string[] = [];
 const fluxerInvites = new Set<string>();
 const fluxerApps = new Set<string>();
 
@@ -1397,7 +1399,7 @@ export function fluxerInviteCode(link: string) {
     if (!url || !/^https?:$/.test(url.protocol)) return null;
     const host = url.host.replace(/^www\./, "");
     const code = host === inviteHost ? url.pathname.match(/^\/([\w-]+)\/?$/)?.[1]
-        : host === webHost ? url.pathname.match(/^\/invite\/([\w-]+)\/?$/)?.[1] : undefined;
+        : webHosts.includes(host) ? url.pathname.match(/^\/invite\/([\w-]+)\/?$/)?.[1] : undefined;
     if (!code) return null;
     fluxerInvites.add(code);
     return code;
@@ -1419,6 +1421,20 @@ export function channelLink(link: string, channelId: string) {
     return isFluxerChat(channelId) && webHost ? link.replace(/^https?:\/\/[^/]+/, `https://${webHost}`) : link;
 }
 
+/**
+ * Discord's message link rule (`regex` only knows discord.com): a Fluxer message or channel link is matched as if it
+ * were a discord.com one, so it renders as the same channel/message pill and jumps to the message when clicked.
+ */
+export function matchMessageLink(regex: RegExp, text: string) {
+    const host = gateOpen && webHosts.find(h => text.startsWith(`https://${h}/channels/`));
+    if (!host) return regex.exec(text);
+    const prefix = `https://${host}`, discord = "https://discord.com";
+    const m = regex.exec(discord + text.slice(prefix.length));
+    // the match has to span the original text, as the parser consumes that many characters
+    if (m) m[0] = prefix + m[0].slice(discord.length);
+    return m;
+}
+
 /** A link click: true when it was a Fluxer invite, message, channel or bot install link, opened in Discord */
 export function openFluxerLink(href: string, event?: MouseEvent) {
     if (!gateOpen || typeof href !== "string") return false;
@@ -1429,7 +1445,7 @@ export function openFluxerLink(href: string, event?: MouseEvent) {
         return true;
     }
     const url = URL.parse(href);
-    if (!url || url.host !== webHost) return false;
+    if (!url || !webHosts.includes(url.host)) return false;
     // a message or channel link, as copied above
     const channelId = url.pathname.match(/^\/channels\/(?:@me|\d+)\/(\d+)(?:\/\d+)?\/?$/)?.[1];
     if (channelId && isFluxerChat(channelId)) {
@@ -2368,6 +2384,7 @@ export async function start(instance: string, userToken: string) {
         inviteHost = URL.parse(endpoints.invite)?.host ?? "";
         ({ groupDmLimit, messageLength, premiumMessageLength } = endpoints);
         webHost = URL.parse(endpoints.webapp)?.host ?? "";
+        webHosts = [webHost, URL.parse(endpoints.webClient)?.host ?? ""].filter(Boolean);
 
         // The page's CSP has to allow the media host (native.ts allows the gateway). A new rule only applies after a restart.
         const { csp } = VencordNative;
