@@ -94,6 +94,13 @@ export const message = (m: any): any => m && {
     ...(m.message_snapshots && { message_snapshots: m.message_snapshots.map((s: any) => ({ message: message({ type: 0, ...(s.message ?? s) }) })) })
 };
 
+/** A message's text the way Bifröst quotes it in a reply, to find the message again: without mentions, which it rewrites */
+export const plain = (text = "") => text
+    .replace(/[\u200B-\u200D\uFEFF]/g, "") // it breaks mentions with zero-width spaces
+    .replace(/<(?:@[!&]?|#)\d+>|[@#]\S+/g, "") // ... and writes them as "@name" and "#channel"
+    .replace(/\s+/g, " ")
+    .trim();
+
 // Discord's search filters that Fluxer takes as lists. A value starting with "-" excludes (exclude_<name>).
 const SEARCH_LISTS: Record<string, string> = {
     author_id: "author_id", author_type: "author_type", mentions: "mentions", has: "has", channel_id: "channel_ids", embed_type: "embed_type",

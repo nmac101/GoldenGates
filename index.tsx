@@ -9,9 +9,10 @@ import { definePluginSettings } from "@api/Settings";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
-import { React, Tooltip, UserStore } from "@webpack/common";
+import { FluxDispatcher, React, Tooltip, UserStore } from "@webpack/common";
 
 import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { interceptor, relayedFrom } from "./bifrost";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -31,15 +32,19 @@ const settings = definePluginSettings({
 
 // Fluxer's logo, (c) Fluxer Platform AB, CC-BY-SA-4.0
 const LOGO_PATH = "M40.84 154.16c-.83 0-1.53-.68-1.42-1.5.1-.9.34-1.66.69-2.29a5 5 0 0 1 2.1-2.08 6.07 6.07 0 0 1 2.74-.65c.97 0 1.84.21 2.63.65a17 17 0 0 1 2.76 1.96c.7.6 1.26 1.02 1.66 1.28.41.24.88.36 1.4.36.82 0 1.47-.29 1.94-.88.23-.28.4-.62.52-1.03a1.9 1.9 0 0 1 1.73-1.57c.83 0 1.53.66 1.43 1.5a7.5 7.5 0 0 1-.69 2.3 5 5 0 0 1-2.12 2.08c-.87.43-1.79.65-2.75.65-.98 0-1.86-.21-2.65-.62a17.3 17.3 0 0 1-2.75-2c-.69-.6-1.24-1.02-1.67-1.27a2.71 2.71 0 0 0-1.4-.38c-.77 0-1.4.27-1.9.8-.26.27-.45.65-.57 1.12a1.86 1.86 0 0 1-1.68 1.57Zm0 8.64c-.83 0-1.53-.68-1.42-1.5.1-.9.34-1.67.69-2.3a5 5 0 0 1 2.1-2.08 6.07 6.07 0 0 1 2.74-.65c.97 0 1.84.22 2.63.65a17 17 0 0 1 2.76 1.96c.7.6 1.26 1.03 1.66 1.28.41.25.88.37 1.4.37.82 0 1.47-.3 1.94-.89.23-.28.4-.62.52-1.03a1.9 1.9 0 0 1 1.73-1.57c.83 0 1.53.67 1.43 1.5a7.5 7.5 0 0 1-.69 2.3 5 5 0 0 1-2.12 2.08c-.87.44-1.79.66-2.75.66-.98 0-1.86-.21-2.65-.62a17.3 17.3 0 0 1-2.75-2c-.69-.6-1.24-1.03-1.67-1.27a2.71 2.71 0 0 0-1.4-.39c-.77 0-1.4.27-1.9.8-.26.28-.45.65-.57 1.12a1.86 1.86 0 0 1-1.68 1.57z";
-const FluxerLogo = ({ height = 15, color = "currentColor", marginRight = 0 }) => (
-    <Tooltip text="Fluxer">
+const Logo = ({ name, viewBox, path, height = 15, color = "currentColor", marginRight = 0 }) => (
+    <Tooltip text={name}>
         {props => (
-            <svg {...props} viewBox="39 147.2 20.4 16.7" width={height * 1.2} height={height} role="img" aria-label="Fluxer" style={{ flex: "none", marginLeft: 4, marginRight, verticalAlign: "middle" }}>
-                <path fill={color} d={LOGO_PATH} />
+            <svg {...props} viewBox={viewBox} width={height * 1.2} height={height} role="img" aria-label={name} style={{ flex: "none", marginLeft: 4, marginRight, verticalAlign: "middle" }}>
+                <path fill={color} d={path} />
             </svg>
         )}
     </Tooltip>
 );
+const FluxerLogo = (props: { height?: number; color?: string; marginRight?: number; }) => <Logo name="Fluxer" viewBox="39 147.2 20.4 16.7" path={LOGO_PATH} {...props} />;
+// Discord's logo, on messages Bifröst brought over from Discord
+const DISCORD_PATH = "M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z";
+const DiscordLogo = () => <Logo name="Discord" viewBox="0 -1.5 24 24" path={DISCORD_PATH} height={13} />;
 
 let SidebarLink: React.ComponentType<any> | undefined;
 
@@ -210,6 +215,14 @@ export default definePlugin({
             replacement: {
                 match: /function (\i)\((\i)\)\{(?=let\{user:\i,channel:\i,guild:\i,memberColorRole:\i,member:\i,userName:\i)/,
                 replace: "function $1($2){$2=$self.fluxerAuthor($2);return $self.fluxerAuthorResult($2,vc$1($2))}function vc$1($2){"
+            }
+        },
+        {
+            // A message update normally only changes some fields of a message; one flagged by bifrost.ts builds it anew
+            find: "premiumGroupInviteId:n,call:",
+            replacement: {
+                match: /(function \i\(\i,(\i)\)\{if\(null!=\2\.edited_timestamp)/,
+                replace: "$1||$2.vcRecreate"
             }
         },
         {
@@ -587,7 +600,11 @@ export default definePlugin({
     // the logo; the margin makes the name give way instead.
     renderMemberListDecorator: ({ type, user, channel }) => type === "guild" && user?.bot ? null : logoFor(channel?.id ?? user?.id, { height: 11, marginRight: 16 }),
     renderBotLogo: (user?: { id: string; bot?: boolean; }) => user?.bot ? logoFor(user.id, { height: 11 }) : null,
-    renderMessageDecoration: ({ message }) => logoFor(message?.channel_id),
+    // A message Bifröst relayed carries the logo of the platform it was written on
+    renderMessageDecoration: ({ message }) => {
+        const from = relayedFrom(message?.id);
+        return from === "discord" ? <DiscordLogo /> : from === "fluxer" ? <FluxerLogo /> : logoFor(message?.channel_id);
+    },
     // Profiles, next to the name. The icons sit in a container with its own (dark) color, so the text color is named.
     renderNicknameIcon: ({ userId }) => logoFor(userId, { color: "var(--text-default)" }),
 
@@ -604,10 +621,13 @@ export default definePlugin({
         if (UserStore.getCurrentUser()) connect();
         addMessagePreSendListener(onPreSend);
         addMessagePreEditListener(onPreEdit);
+        FluxDispatcher.addInterceptor(interceptor);
     },
     stop() {
         removeMessagePreSendListener(onPreSend);
         removeMessagePreEditListener(onPreEdit);
+        const interceptors = (FluxDispatcher as any)._interceptors ?? [];
+        if (interceptors.includes(interceptor)) interceptors.splice(interceptors.indexOf(interceptor), 1);
         stop();
     }
 });

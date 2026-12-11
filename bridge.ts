@@ -1817,8 +1817,9 @@ function patchDiscord() {
                 req = r = { ...r, url: `${path}?${new URLSearchParams([...new URLSearchParams(query)].filter(([, value]) => !ids.has(value)))}` };
             }
             if (method === "get" && fluxerSelf && r.url === `/users/${me().id}/profile` && r.query?.guild_id === selfId) return selfProfile(original, r, callback);
-            // Your Discord profile, opened in a Fluxer community: Discord's answer without the community
-            if (method === "get" && r.url === `/users/${me().id}/profile` && ids.has(r.query?.guild_id)) {
+            // A Discord profile (yours, or of someone Bifröst relayed) opened in a Fluxer community: Discord's answer without the community
+            const profileOf = method === "get" && typeof r.url === "string" && r.url.match(/^\/users\/(\d+)\/profile$/)?.[1];
+            if (profileOf && !ids.has(profileOf) && ids.has(r.query?.guild_id)) {
                 const { guild_id, ...query } = r.query;
                 req = r = { ...r, query };
             }

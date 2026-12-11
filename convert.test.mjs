@@ -397,3 +397,9 @@ test("guildSettings lists the channel overrides Fluxer keys by channel", () => {
     assert.deepEqual(guildSettings(listed), listed);
     assert.deepEqual(guildSettings({ guild_id: "1", channel_overrides: null }).channel_overrides, []);
 });
+
+test("plain: a message and Bifröst's quote of it compare equal", async () => {
+    const { plain } = await import("./convert.ts");
+    assert.equal(plain("<@1108050936787644508> why do we  have <#123456789012345678> lol"), plain("@\u200Baggu_tairitsu why do we have #general lol"));
+    assert.notEqual(plain("hi there"), plain("hi"));
+});
