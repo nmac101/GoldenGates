@@ -403,3 +403,8 @@ test("plain: a message and Bifröst's quote of it compare equal", async () => {
     assert.equal(plain("<@1108050936787644508> why do we  have <#123456789012345678> lol"), plain("@\u200Baggu_tairitsu why do we have #general lol"));
     assert.notEqual(plain("hi there"), plain("hi"));
 });
+
+test("a community always has a join date, or Discord takes it for a preview and leaves it", () => {
+    assert.ok(guild({ id: "1", joined_at: null }).joined_at);
+    assert.equal(guild({ id: "1", joined_at: "2026-01-01T00:00:00.000Z" }).joined_at, "2026-01-01T00:00:00.000Z");
+});

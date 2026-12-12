@@ -260,7 +260,9 @@ export function guild(g: any) {
         members: (g.members ?? []).map(member),
         presences: (g.presences ?? []).map(rawPresence),
         member_count: memberCount,
-        joined_at: g.joined_at,
+        // Fluxer sends null when it can't find your member. Discord takes a server without it for one you only preview,
+        // and leaves it when you look away, which on Fluxer is a real leave.
+        joined_at: g.joined_at ?? new Date().toISOString(),
         large: memberCount > 250,
         lazy: true,
         unavailable: false,

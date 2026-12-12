@@ -1613,6 +1613,14 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
         // Discord puts the reaction's type between the emoji and the user when removing one (.../reactions/:emoji/0/@me),
         // which Fluxer doesn't have
         .replace(/^(\/channels\/\d+\/messages\/\d+\/reactions\/[^/]+)\/\d\/([^/]+)$/, "$1/$2");
+    // Discord previews a server it thinks you're not in (PUT .../members/@me?lurker=true) and stops previewing with a
+    // leave marked `lurking`. On Fluxer that leave is a real one, so neither goes out.
+    if (method === "put" && /^\/guilds\/\d+\/members\/@me$/.test(path)) {
+        return settle(req, callback, { ok: false, status: 404, headers: {}, text: "", body: { code: 10004, message: "Unknown Guild" } });
+    }
+    if (method === "del" && /^\/users\/@me\/guilds\/\d+$/.test(path) && req.body?.lurking) {
+        return settle(req, callback, { ok: true, status: 204, headers: {}, body: null, text: "" });
+    }
     const query = typeof req.query === "string" ? req.query
         : new URLSearchParams(Object.entries(req.query ?? {}).filter(([, v]) => v != null) as [string, string][]).toString();
     let { body } = req;
