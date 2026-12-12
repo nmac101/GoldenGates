@@ -76,6 +76,15 @@ const fix = (v: any) => convert(v, {
 const isPrivate = (c: any) => c.type === 1 || c.type === 3;
 const relationship = (r: any) => ({ id: r.id, type: r.type, user: r.user, since: r.since, nickname: r.nickname ?? null, isSpamRequest: false, isStrangerRequest: false, userIgnored: false });
 
+/** Adds the DM with a Fluxer user to the DM list (Fluxer answers with the existing one if there is one) */
+async function openDm(userId: string) {
+    const has = [...channels.values()].some(c => c.type === 1 && c.recipients?.some((u: any) => u.id === userId));
+    if (has) return;
+    const res = await Native.request(token, "POST", "/users/@me/channels", JSON.stringify({ recipient_id: userId }));
+    if (res.status >= 300) return logger.error(`Could not open the DM with ${userId}: HTTP ${res.status} ${res.text.slice(0, 200)}`);
+    dispatch("CHANNEL_CREATE", { channel: setChannel(JSON.parse(res.text)) });
+}
+
 function setChannel(raw: any) {
     const c = { flags: 0, ...channels.get(raw.id), ...fix(raw) };
     channels.set(c.id, c);
@@ -1048,6 +1057,8 @@ function onDispatch(t: string, raw: any) {
             if (raw.id === selfId) return;
             const r = fix({ ...raw, user: raw.user ?? relationships.get(raw.id)?.user });
             if (!r.user) return;
+            // An accepted request: Discord's server adds the DM to the list, Fluxer's doesn't
+            if (r.type === 1 && relationships.get(r.id)?.type === 3) openDm(r.id).catch(e => logger.error("Could not open the DM", e));
             relationships.set(r.id, r);
             return dispatch(t, { relationship: relationship(r), shouldNotify: true });
         }
