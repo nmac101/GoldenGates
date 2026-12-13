@@ -20,6 +20,17 @@ import { ids, latin1, leaks } from "./scan";
 // shortcut: assumes the gateway is on the instance's host or a subdomain of it, as on fluxer.com; read it from the
 // discovery document at startup if an instance ever puts it elsewhere
 // One-time move of the settings (token, enabled state) saved under the plugin's old name
+// Chromium only lists PipeWire cameras (such as OBS's virtual camera) with this feature; Discord's own voice engine
+// finds them without it. Discord later sets enable-features itself, which would replace ours, so ours is kept in it.
+if (process.platform === "linux") {
+    const { commandLine } = app;
+    const append = commandLine.appendSwitch.bind(commandLine);
+    commandLine.appendSwitch = (name: string, value?: string) => name === "enable-features"
+        ? append(name, [value, "WebRtcPipeWireCamera"].filter(Boolean).join(","))
+        : value === undefined ? append(name) : append(name, value);
+    commandLine.appendSwitch("enable-features", commandLine.getSwitchValue("enable-features"));
+}
+
 const plugins = RendererSettings.store.plugins;
 if (plugins?.FluxerBridge && !plugins.GoldenGates) plugins.GoldenGates = plugins.FluxerBridge;
 const instance = URL.parse(RendererSettings.store.plugins?.GoldenGates?.instance ?? "")?.host ?? "fluxer.com";
