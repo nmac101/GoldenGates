@@ -5,9 +5,8 @@
  */
 
 // The media of a Fluxer call. Fluxer's voice servers run LiveKit: a websocket carries protobuf messages that set up
-// two WebRTC connections, one that sends the microphone and a screen share, and one that receives everyone else's.
-// shortcut: no cameras, and a lost connection ends the call instead of reconnecting; add them and LiveKit's
-// resume (reconnect=1) if they are missed
+// two WebRTC connections, one that sends the microphone, camera and screen share, and one that receives everyone else's.
+// shortcut: a lost connection ends the call instead of reconnecting; add LiveKit's resume (reconnect=1) if it is missed
 // No Discord imports, so `node --test` can run the parts that need no browser.
 
 import { getField, getFields, getVarint, varint } from "./convert";
@@ -228,7 +227,8 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     let mic: MediaStreamTrack | undefined;
     let unlisten = () => { };
     let micId = "";
-    let screen: { track: MediaStreamTrack; sender?: RTCRtpSender; } | undefined;
+    // The video sent: the camera and the screen share
+    const sent: Partial<Record<"camera" | "screen", { track: MediaStreamTrack; sender?: RTCRtpSender; }>> = {};
     let { mute, deaf } = o;
     const speakers = new Set<string>(); // the others the server says speak, shown only while not deafened
     let silence: Uint8Array = new Uint8Array();
@@ -252,7 +252,8 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         }
         unlisten();
         mic?.stop();
-        screen?.track.stop();
+        sent.camera?.track.stop();
+        sent.screen?.track.stop();
         for (const audio of audios) audio.srcObject = null;
     }
 
@@ -469,15 +470,45 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     };
     ws.onclose = () => fail(connected ? "the voice server closed the connection" : "the voice server can't be reached");
 
-    function unshare() {
-        if (!screen) return;
-        const { track, sender } = screen;
-        screen = undefined;
-        track.stop();
-        if (!sender || closed) return;
+    function unpublish(kind: "camera" | "screen") {
+        const v = sent[kind];
+        if (!v) return;
+        sent[kind] = undefined;
+        v.track.stop();
+        if (!v.sender || closed) return;
         // A track taken out of the offer is unpublished
-        peers[PUBLISHER].pc.removeTrack(sender);
+        peers[PUBLISHER].pc.removeTrack(v.sender);
         negotiate().catch(err => fail(String(err?.message ?? err)));
+    }
+
+    /** Sends the video of `stream` as this connection's camera or screen share, in place of one sent before */
+    async function publish(kind: "camera" | "screen", stream: MediaStream) {
+        unpublish(kind);
+        const [track] = stream.getVideoTracks();
+        const mine = sent[kind] = { track } as { track: MediaStreamTrack; sender?: RTCRtpSender; };
+        const { width = 0, height = 0 } = track.getSettings();
+        const [name, source] = kind === "camera" ? ["camera", CAMERA] : ["screen_share", SCREEN_SHARE];
+        try {
+            // VideoLayer: quality 2 (high), width, height. SimulcastCodec: the codec and the track's client ID.
+            await announce(track.id, [
+                [2, name], [3, VIDEO], [4, width], [5, height], [8, source],
+                [9, [[1, 2], [2, width], [3, height]]], [10, [[1, "vp8"], [2, track.id]]]
+            ]);
+        } catch (e) {
+            if (sent[kind] === mine) sent[kind] = undefined;
+            throw e;
+        }
+        if (sent[kind] !== mine || closed) return;
+        track.contentHint = kind === "camera" ? "motion" : "detail";
+        const transceiver = peers[PUBLISHER].pc.addTransceiver(track, {
+            direction: "sendonly", sendEncodings: [{ maxBitrate: kind === "camera" ? 1_500_000 : 4_000_000, maxFramerate: 30 }]
+        });
+        // VP8, which every Fluxer app decodes and whose frames encrypt without escaping
+        const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs.filter(c => /^video\/(vp8|rtx|red|ulpfec)$/i.test(c.mimeType));
+        if (codecs?.length) transceiver.setCodecPreferences(codecs);
+        encryptSent(transceiver.sender);
+        mine.sender = transceiver.sender;
+        await negotiate();
     }
 
     return {
@@ -494,33 +525,10 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             for (const identity of speakers) o.onSpeaking(identity, !deafened);
             for (const audio of audios) audio.muted = deafened;
         },
-        /** Sends the video of `stream` as this connection's screen share, in place of one sent before */
-        async share(stream: MediaStream) {
-            unshare();
-            const [track] = stream.getVideoTracks();
-            const mine = screen = { track } as NonNullable<typeof screen>;
-            const { width = 0, height = 0 } = track.getSettings();
-            try {
-                // VideoLayer: quality 2 (high), width, height. SimulcastCodec: the codec and the track's client ID.
-                await announce(track.id, [
-                    [2, "screen_share"], [3, VIDEO], [4, width], [5, height], [8, SCREEN_SHARE],
-                    [9, [[1, 2], [2, width], [3, height]]], [10, [[1, "vp8"], [2, track.id]]]
-                ]);
-            } catch (e) {
-                if (screen === mine) screen = undefined;
-                throw e;
-            }
-            if (screen !== mine || closed) return;
-            track.contentHint = "detail";
-            const transceiver = peers[PUBLISHER].pc.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate: 4_000_000, maxFramerate: 30 }] });
-            // VP8, which every Fluxer app decodes and whose frames encrypt without escaping
-            const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs.filter(c => /^video\/(vp8|rtx|red|ulpfec)$/i.test(c.mimeType));
-            if (codecs?.length) transceiver.setCodecPreferences(codecs);
-            encryptSent(transceiver.sender);
-            mine.sender = transceiver.sender;
-            await negotiate();
-        },
-        unshare,
+        share: (stream: MediaStream) => publish("screen", stream),
+        unshare: () => unpublish("screen"),
+        /** Sends the camera's video, or stops sending it (null) */
+        camera: (stream: MediaStream | null) => stream ? publish("camera", stream) : unpublish("camera"),
         /** Whether the screen share of the connection `identity` is wanted */
         watch(identity: string, on: boolean) {
             if (on) watched.add(identity);

@@ -501,7 +501,7 @@ function onGuildEvent(t: string, raw: any): boolean {
 // Fluxer's events are handed to it in Discord's format, and what it tells Discord's gateway about a Fluxer channel
 // goes to Fluxer, so its call screens work as they are. Only the media is ours (voice.ts): Discord's client is never
 // given a voice server, and its connection is shown as standing when ours does. Screen shares are the same: Discord's
-// client is told its stream is up, or the one it watches, and is handed our video to show. Cameras are only received.
+// client is told its stream is up, or the one it watches, and is handed our video to show. The camera too.
 
 interface Call {
     guildId: string | null;
@@ -517,6 +517,8 @@ interface Call {
     voice?: ReturnType<typeof connectVoice>;
     connected?: boolean;
     timer?: ReturnType<typeof setTimeout>;
+    /** The camera is on */
+    camera?: boolean;
     /** The stream key of this session's screen share */
     sharing?: string;
     /** The screen shares watched: LiveKit's identity of the connection sharing, by stream key */
@@ -562,7 +564,7 @@ function tellFluxer() {
     call.stale = false;
     sendFluxer(4, {
         guild_id: call.guildId, channel_id: call.channelId, connection_id: call.connectionId,
-        self_mute: call.mute, self_deaf: call.deaf, self_video: false, self_stream: !!call.sharing
+        self_mute: call.mute, self_deaf: call.deaf, self_video: !!call.camera, self_stream: !!call.sharing
     });
 }
 
@@ -572,6 +574,7 @@ function leaveVoice() {
     call = undefined;
     clearTimeout(timer);
     voice?.close();
+    forgetCamera();
     // A community wants the connection's ID. Without one yet, the join is taken back when Fluxer answers it.
     if (connectionId || !guildId) sendFluxer(4, { guild_id: guildId, channel_id: null, connection_id: connectionId });
 }
@@ -601,6 +604,10 @@ function voiceToFluxer(d: any) {
     }
     call.mute = !!d.self_mute;
     call.deaf = !!d.self_deaf;
+    if (!!d.self_video !== !!call.camera) {
+        call.camera = !!d.self_video;
+        sendCamera(call);
+    }
     call.voice?.setMute(call.mute);
     call.voice?.setDeaf(call.deaf);
     tellFluxer();
@@ -625,6 +632,48 @@ async function microphone() {
             noiseSuppression: !!engine.getNoiseSuppression(), autoGainControl: !!engine.getAutomaticGainControl()
         }
     });
+}
+
+/** The camera chosen in Discord's video settings */
+async function webcam() {
+    const engine = MediaEngineStore as any;
+    const name = engine.getVideoDevices()?.[engine.getVideoDeviceId()]?.name;
+    const device = (await navigator.mediaDevices.enumerateDevices()).find(x => x.kind === "videoinput" && x.label === name);
+    return navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: device?.deviceId, width: 1280, height: 720, frameRate: 30 } });
+}
+
+/** The call ended: the video of your own camera is let go of (Discord's client takes the tile down itself) */
+function forgetCamera() {
+    const id = videoIds.get("camera:self");
+    if (id) videos.delete(id);
+    videoIds.delete("camera:self");
+}
+
+/** Sends the camera, or stops it, as `mine.camera` says; shown on your own tile too */
+async function sendCamera(mine: Call) {
+    const key = "camera:self";
+    const target = { guildId: mine.guildId, channelId: mine.channelId, userId: me().id, context: "default" };
+    if (!mine.camera) {
+        mine.voice?.camera(null);
+        if (videoIds.has(key)) showVideo(key, null, target);
+        return;
+    }
+    // Sent once the voice connection is there (onVoiceServer)
+    if (!mine.voice) return;
+    let stream: MediaStream | undefined;
+    try {
+        stream = await webcam();
+        if (call !== mine || !mine.camera) return stream.getTracks().forEach(t => t.stop());
+        await mine.voice.camera(stream);
+        if (call !== mine || !mine.camera) return;
+        showVideo(key, stream, target);
+    } catch (e: any) {
+        stream?.getTracks().forEach(t => t.stop());
+        if (call !== mine) return;
+        notify(`Could not turn on your camera: ${e?.message ?? e}`);
+        // Discord's client tells the gateway, which comes back to voiceToFluxer
+        FluxDispatcher.dispatch({ type: "MEDIA_ENGINE_SET_VIDEO_ENABLED", enabled: false } as any);
+    }
 }
 
 function connectionKnown(id: string) {
@@ -680,6 +729,7 @@ async function onVoiceServer(d: any) {
             },
             onClosed: reason => call === mine && hangUp(`The Fluxer call ended: ${reason}.`)
         });
+        if (mine.camera) sendCamera(mine);
     } catch (e) {
         if (call === mine) hangUp(`Could not connect the Fluxer call: ${(e as any)?.message ?? e}`);
     }
@@ -713,6 +763,7 @@ function onVoiceState(raw: any) {
         clearTimeout(call.timer);
         call.voice?.close();
         call = undefined;
+        forgetCamera();
     }
     if (before && calls.get(before.channel_id)) onCall("CALL_DELETE", { channel_id: before.channel_id });
 }
@@ -747,6 +798,7 @@ function clearVoice(tellDiscord = true) {
     clearTimeout(call?.timer);
     call?.voice?.close();
     call = undefined;
+    forgetCamera();
     if (tellDiscord) {
         for (const v of voiceStates.values()) receive("VOICE_STATE_UPDATE", { ...v, channel_id: null });
         for (const id of calls.keys()) receive("CALL_DELETE", { channel_id: id });
