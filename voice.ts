@@ -184,6 +184,14 @@ const PUBLISHER = 0, SUBSCRIBER = 1;
 const AUDIO = 0, VIDEO = 1;
 const CAMERA = 1, MICROPHONE = 2, SCREEN_SHARE = 3, SCREEN_SHARE_AUDIO = 4;
 
+// Why LiveKit refuses a request (RequestResponse.Reason)
+const REFUSALS: Record<number, string> = {
+    2: "Fluxer doesn't allow it in this call (no permission, or you're deafened)",
+    3: "the voice server has too many tracks waiting",
+    5: "the voice server doesn't take this kind of track",
+    11: "the voice server says the request is invalid"
+};
+
 // The microphone counts as speaking above -40 dB (LiveKit's servers use -35), and until it was quiet for HOLD ms
 const LOUD = 0.01, HOLD = 300;
 
@@ -221,7 +229,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     const encrypted = new Set<string>(); // the tracks that are sent encrypted
     const wanted = new Set<string>(); // the tracks subscribed to
     const watched = new Set<string>(); // the identities whose screen share is wanted
-    const published = new Map<string, (trackId: string) => void>(); // by the client's ID of a track announced
+    const published = new Map<string, (trackId: string, refused?: string) => void>(); // by the client's ID of a track announced
     const audios = new Set<HTMLAudioElement>();
     let peers: Record<number, ReturnType<typeof peer>> = {};
     let mic: MediaStreamTrack | undefined;
@@ -327,9 +335,10 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
                 published.delete(cid);
                 reject(new Error("the voice server didn't take it"));
             }, 10000);
-            published.set(cid, id => {
+            published.set(cid, (id, refused) => {
                 clearTimeout(timer);
-                resolve(id);
+                if (refused) reject(new Error(refused));
+                else resolve(id);
             });
             send([[4, [[1, cid], ...fields, [14, key && o.encrypt ? 1 : 0]]]]); // encryption 1: GCM
         });
@@ -449,6 +458,11 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         else if ((m = getField(data, 6))) {
             const cid = text(getField(m, 1)), track = getField(m, 2);
             published.get(cid)?.(text(track && getField(track, 1)));
+            published.delete(cid);
+        } else if ((m = getField(data, 22))) { // RequestResponse: a request the server refused
+            const track = getField(m, 5), cid = text(track && getField(track, 1));
+            const reason = REFUSALS[getVarint(m, 2)] ?? `the voice server refused it (${getVarint(m, 2)})`;
+            published.get(cid)?.("", text(getField(m, 3)) ? `${reason}: ${text(getField(m, 3))}` : reason);
             published.delete(cid);
         } else if (getField(data, 8)) fail("the voice server ended it");
         else if ((m = getField(data, 10))) {
