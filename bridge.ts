@@ -1762,7 +1762,8 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
             if (!file) continue;
             sent.push(a.uploaded_filename);
             files.push({ field: `files[${a.id}]`, name: a.filename, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) });
-            attachments[i] = { id: a.id, filename: a.filename, description: a.description, content_type: file.type || undefined };
+            // Discord marks a spoiler by its file name, Fluxer by flag 8 (IS_SPOILER)
+            attachments[i] = { id: a.id, filename: a.filename, description: a.description, content_type: file.type || undefined, flags: a.filename?.startsWith("SPOILER_") ? 8 : undefined };
         }
         return { ...holder, attachments };
     };

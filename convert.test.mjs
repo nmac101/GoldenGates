@@ -90,6 +90,8 @@ test("shape fills in what Discord expects on messages", () => {
     const [named] = shape([{ id: "7", author: { id: "2" }, attachments: [{ filename: "cat.png", title: "cat.png" }, { filename: "a.txt", title: "notes" }] }]);
     assert.equal(named.attachments[0].title, "cat", "the extension isn't shown twice");
     assert.equal(named.attachments[1].title, "notes");
+    const [spoiled] = shape([{ id: "8", author: { id: "2" }, attachments: [{ filename: "cat.png", flags: 8 }, { filename: "SPOILER_dog.png", flags: 8 }] }]);
+    assert.deepEqual(spoiled.attachments.map(a => a.filename), ["SPOILER_cat.png", "SPOILER_dog.png"], "Fluxer's spoiler flag becomes Discord's file name prefix");
 
     const [nsfw] = shape([{ id: "6", author: { id: "2" }, attachments: [{ flags: 16 | 32 | 8 }], embeds: [{ type: "image", flags: 16 }] }]);
     assert.equal(nsfw.attachments[0].flags, 32 | 8, "Fluxer's explicit flag doesn't make Discord blur it; spoiler stays");

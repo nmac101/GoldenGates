@@ -68,7 +68,9 @@ const animated = (media: any) => {
 // Fluxer image as explicit or "not scanned yet". 16, 64, 128: explicit, gore, self-harm; scan version -1: skipped.
 const unscanned = (media: any) => media && { ...media, flags: (media.flags ?? 0) & ~(16 | 64 | 128), content_scan_version: -1 };
 // Fluxer's title is the whole file name; Discord's leaves out the extension and the client adds it back, showing it twice
+// and Fluxer's spoiler flag (8) becomes Discord's SPOILER_ file name prefix
 const attachment = (a: any) => {
+    if (a?.flags & 8 && typeof a.filename === "string" && !a.filename.startsWith("SPOILER_")) a = { ...a, filename: "SPOILER_" + a.filename };
     const ext = String(a?.filename ?? "").match(/\.[^.]+$/)?.[0];
     return ext && typeof a.title === "string" && a.title.toLowerCase().endsWith(ext.toLowerCase()) ? { ...a, title: a.title.slice(0, -ext.length) } : a;
 };
