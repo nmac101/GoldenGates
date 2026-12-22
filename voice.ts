@@ -160,6 +160,31 @@ export async function decryptFrame(key: CryptoKey, data: ArrayBuffer, silence: U
     }
 }
 
+// ---- Codecs ----
+
+/**
+ * What Fluxer's apps tell each other in a call: the video codecs they can decode. The one sharing a screen picks a codec
+ * all its viewers decode, and takes a viewer that says nothing to decode H.264, which Discord's client can't on Linux.
+ * A LiveKit DataPacket { user: UserPacket { payload, topic } }.
+ */
+export function codecMessage(decodes: string[]) {
+    // payload types and priorities as in Fluxer's apps, which drop a message without them
+    const video = [["AV1", 101, 5000], ["H265", 105, 4000], ["H264", 103, 3000], ["VP9", 109, 2000], ["VP8", 107, 1000]] as const;
+    const message = {
+        op: 1,
+        d: {
+            protocol: "livekit",
+            data: { mode: "livekit-sfu" },
+            codecs: video.map(([name, payload_type, priority]) => ({
+                name, type: "video", payload_type, rtx_payload_type: payload_type + 1, priority, encode: name === "VP8", decode: decodes.includes(name)
+            })),
+            rtc_connection_id: null,
+            experiments: []
+        }
+    };
+    return encode([[2, [[2, JSON.stringify(message)], [4, "fluxer.rtc.codec-negotiation.v1"]]]]);
+}
+
 // ---- Connection ----
 
 export interface VoiceOptions {
@@ -225,13 +250,16 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     // a rejected key is reported where it is used
     key?.catch(() => { });
     const participants = new Map<string, string>(); // LiveKit's participant ID -> identity
+    const active = new Set<string>(); // the participants that can be sent data
     const tracks = new Map<string, { participant: string; identity: string; type: number; source: number; }>();
     const encrypted = new Set<string>(); // the tracks that are sent encrypted
     const wanted = new Set<string>(); // the tracks subscribed to
     const watched = new Set<string>(); // the identities whose screen share is wanted
     const published = new Map<string, (trackId: string, refused?: string) => void>(); // by the client's ID of a track announced
     const audios = new Set<HTMLAudioElement>();
+    const received = new Map<RTCRtpReceiver, string>(); // the track each receiver carries now
     let peers: Record<number, ReturnType<typeof peer>> = {};
+    let channel: RTCDataChannel | undefined;
     let mic: MediaStreamTrack | undefined;
     let unlisten = () => { };
     let micId = "";
@@ -344,6 +372,14 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         });
     }
 
+    /** Tells the others which video codecs can be decoded here */
+    function tellCodecs() {
+        if (channel?.readyState !== "open") return; // told once it opens
+        const names = RTCRtpReceiver.getCapabilities("video")?.codecs.map(c => c.mimeType.split("/")[1].toUpperCase()) ?? [];
+        // LiveKit can't encrypt AV1
+        channel.send(codecMessage(names.filter(n => !key || n !== "AV1")) as Uint8Array<ArrayBuffer>);
+    }
+
     /** Subscribes to what is wanted of a participant's tracks: its audio and camera, and its screen share while it is watched */
     function subscribe(id: string) {
         const on: string[] = [], off: string[] = [];
@@ -385,8 +421,14 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         }
         if (gone) {
             participants.delete(id);
+            active.delete(id);
             speakers.delete(identity);
             return o.onSpeaking(identity, false);
+        }
+        // Someone new gets nothing sent before they were in (state 2: active)
+        if (id !== ownId && getVarint(p, 3) === 2 && !active.has(id)) {
+            active.add(id);
+            tellCodecs();
         }
         participants.set(id, identity);
         if (id !== ownId) subscribe(id);
@@ -403,10 +445,16 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         }));
         peers = { [PUBLISHER]: peer(PUBLISHER, iceServers), [SUBSCRIBER]: peer(SUBSCRIBER, iceServers) };
 
+        channel = peers[PUBLISHER].pc.createDataChannel("_reliable", { ordered: true });
+        channel.onopen = tellCodecs;
+
         peers[SUBSCRIBER].pc.ontrack = e => {
             // LiveKit names the stream "participant|track"
             const trackId = e.streams[0]?.id.split("|")[1] || e.track.id;
-            if (key) transform(e.receiver, (frame, k) => encrypted.has(trackId) ? decryptFrame(k, frame.data, silence, frame.type, frame.getMetadata().mimeType) : frame.data);
+            // A receiver is used again for a later track, and can only be given a transform once
+            const known = received.has(e.receiver);
+            received.set(e.receiver, trackId);
+            if (key && !known) transform(e.receiver, (frame, k) => encrypted.has(received.get(e.receiver)!) ? decryptFrame(k, frame.data, silence, frame.type, frame.getMetadata().mimeType) : frame.data);
             if (e.track.kind === "video") {
                 const t = tracks.get(trackId);
                 if (t && wanted.has(trackId)) o.onVideo(t.identity, new MediaStream([e.track]), t.source === CAMERA);
@@ -543,6 +591,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         unshare: () => unpublish("screen"),
         /** Sends the camera's video, or stops sending it (null) */
         camera: (stream: MediaStream | null) => stream ? publish("camera", stream) : unpublish("camera"),
+        tellCodecs,
         /** Whether the screen share of the connection `identity` is wanted */
         watch(identity: string, on: boolean) {
             if (on) watched.add(identity);

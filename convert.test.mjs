@@ -326,7 +326,7 @@ test("Fluxer errors are given Discord's shape", () => {
     assert.equal(discordError(null), null);
 });
 
-const { clearBytes, decryptFrame, encode, encryptFrame, frameKey, voiceUrl } = await import("./voice.ts");
+const { clearBytes, codecMessage, decryptFrame, encode, encryptFrame, frameKey, voiceUrl } = await import("./voice.ts");
 
 test("encode writes protobuf that the reader reads back", () => {
     // LiveKit's SignalRequest with a trickle: { candidateInit: "c", target: SUBSCRIBER }
@@ -390,6 +390,16 @@ test("video frames keep the bytes LiveKit leaves readable for their codec", asyn
     assert.ok(escaped.length > rest.length);
     const frame = Uint8Array.from([...header, ...escaped]);
     assert.deepEqual(new Uint8Array(await decryptFrame(key, frame.buffer, new Uint8Array(), "key", "video/H264")), plain);
+});
+
+test("the codecs told to the others are in a data packet Fluxer's apps read", () => {
+    const user = getField(codecMessage(["VP8", "VP9"]), 2);
+    const text = no => new TextDecoder().decode(getField(user, no));
+    assert.equal(text(4), "fluxer.rtc.codec-negotiation.v1");
+    const { op, d } = JSON.parse(text(2));
+    assert.equal(op, 1);
+    assert.deepEqual(d.codecs.filter(c => c.decode).map(c => c.name), ["VP9", "VP8"]);
+    assert.equal(d.codecs.find(c => c.name === "H264").decode, false);
 });
 
 test("guildSettings lists the channel overrides Fluxer keys by channel", () => {

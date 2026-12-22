@@ -564,7 +564,9 @@ function tellFluxer() {
     call.stale = false;
     sendFluxer(4, {
         guild_id: call.guildId, channel_id: call.channelId, connection_id: call.connectionId,
-        self_mute: call.mute, self_deaf: call.deaf, self_video: !!call.camera, self_stream: !!call.sharing
+        self_mute: call.mute, self_deaf: call.deaf, self_video: !!call.camera, self_stream: !!call.sharing,
+        // The one sharing picks a video codec for those who say they watch. Fluxer's stream keys end in the connection's ID.
+        viewer_stream_keys: [...call.watching.values()].map(identity => `${call!.guildId ?? "dm"}:${call!.channelId}:${identity.replace(/^user_\d+_/, "")}`)
     });
 }
 
@@ -729,6 +731,8 @@ async function onVoiceServer(d: any) {
             },
             onClosed: reason => call === mine && hangUp(`The Fluxer call ended: ${reason}.`)
         });
+        // Watched before the voice connection was there
+        for (const identity of mine.watching.values()) mine.voice.watch(identity, true);
         if (mine.camera) sendCamera(mine);
     } catch (e) {
         if (call === mine) hangUp(`Could not connect the Fluxer call: ${(e as any)?.message ?? e}`);
@@ -752,6 +756,8 @@ function onVoiceState(raw: any) {
     }
     if (raw.channel_id) {
         if (raw.channel_id === call?.channelId) connectionKnown(raw.connection_id);
+        // The others now know what is watched here, and pick the codec again when told what can be decoded
+        if (raw.viewer_stream_keys?.length) call?.voice?.tellCodecs();
         // Discord's client rings once the call is there, and Fluxer starts the call when it is rung
         if (channels.has(raw.channel_id) && !calls.has(raw.channel_id)) onCall("CALL_CREATE", { channel_id: raw.channel_id, message_id: null }, true);
         // after Discord's client has taken the voice state in
@@ -892,6 +898,7 @@ function watchStream(key: string) {
         const identity = `user_${userId === me().id ? selfId : userId}_${state.connection_id}`;
         call.watching.set(key, identity);
         call.voice?.watch(identity, true);
+        tellFluxer();
     }
     dispatch("STREAM_CREATE", { streamKey: key, region: "fluxer", viewerIds: [], rtcServerId: null, paused: false });
 }
@@ -907,6 +914,7 @@ function endStream(key: string) {
     if (identity) {
         call!.watching.delete(key);
         call!.voice?.watch(identity, false);
+        tellFluxer();
     }
     if (videoIds.has(key)) showVideo(key, null);
     dispatch("STREAM_DELETE", { streamKey: key, unavailable: false, reason: "user_requested" });
