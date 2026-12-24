@@ -14,7 +14,7 @@ import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/Co
 import ErrorBoundary from "@components/ErrorBoundary";
 import { DeleteIcon, PencilIcon } from "@components/Icons";
 import { confirmAction } from "@utils/discord";
-import { ExpressionPickerStore, Menu, Modal, openModal, React, ScrollerThin, showToast, TextArea, TextInput, useEffect, useMemo, useState } from "@webpack/common";
+import { ExpressionPickerStore, Menu, Modal, openModal, React, ScrollerThin, showToast, TextArea, TextInput, useEffect, useMemo, useRef, useState } from "@webpack/common";
 
 import { addFavorite, deleteFavorite, editFavorite, favorites, isConnected, isFluxerMedia, isGifCopy, onFavoritesChange, sendFavorite } from "./bridge";
 import { extension, Favorite, favoriteFile, filterFavorites, mediaName, parseTags } from "./convert";
@@ -66,12 +66,33 @@ const Panel = ErrorBoundary.wrap(({ channelId, close }: { channelId: string; clo
             unsubscribe();
         };
     }, []);
+    // Shift+Delete removes the favorite under the mouse or with the keyboard focus. On the document, as focus is lost with a removed tile
+    const pointed = useRef<Favorite | undefined>(undefined);
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== "Delete" || !e.shiftKey || e.repeat || !pointed.current) return;
+            e.preventDefault(); // in the search box it cuts
+            remove(pointed.current);
+            pointed.current = undefined;
+        };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, []);
+    const search = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+        // Twice: the picker's focus trap moves a focus that comes from outside it, from the star button, to its first button
+        const timer = setTimeout(() => {
+            search.current?.focus();
+            search.current?.focus();
+        });
+        return () => clearTimeout(timer);
+    }, []);
     const shown = useMemo(() => filterFavorites(list ?? [], kind, query), [list, kind, query]);
 
     return (
         <div id="gg-media-panel" role="tabpanel" aria-labelledby="gg-media-tab" className="gg-media-panel">
             {/* in a box of its own, or it grows to share the height with the grid */}
-            <div><TextInput autoFocus value={query} onChange={setQuery} placeholder="Search names, tags, alt text and file names" aria-label="Search favorites" /></div>
+            <div><TextInput inputRef={search} value={query} onChange={setQuery} placeholder="Search names, tags, alt text and file names" aria-label="Search favorites" /></div>
             <div className="gg-media-kinds" role="group" aria-label="File type">
                 {KINDS.map(([id, label]) =>
                     <button key={id} type="button" aria-pressed={kind === id} className="gg-media-kind" onClick={() => setKind(id)}>{label}</button>
@@ -82,7 +103,7 @@ const Panel = ErrorBoundary.wrap(({ channelId, close }: { channelId: string; clo
                     : !shown.length ? <div className="gg-media-empty">{list.length ? "Nothing matches" : "No favorites yet. Right-click an image, video or audio file to add it."}</div>
                         : <ScrollerThin className="gg-media-scroller">
                             <div className="gg-media-grid">
-                                {shown.map(m => <Tile key={m.id} media={m} onSend={() => {
+                                {shown.map(m => <Tile key={m.id} media={m} onPoint={on => pointed.current = on ? m : undefined} onSend={() => {
                                     sendFavorite(channelId, m);
                                     close();
                                 }} />)}
@@ -105,14 +126,15 @@ function thumbnail(m: Favorite) {
     return url.href;
 }
 
-function Tile({ media: m, onSend }: { media: Favorite; onSend: () => void; }) {
+function Tile({ media: m, onPoint, onSend }: { media: Favorite; onPoint: (on: boolean) => void; onSend: () => void; }) {
     const [failed, setFailed] = useState(0);
     const src = m.status === "unavailable" ? null : thumbnail(m);
     // There is no still of a video on another site, only the video itself
     const video = failed === 1 && m.kind !== "image" ? m.proxy_url : null;
     const seconds = Math.round(m.duration ?? 0);
     return (
-        <div className="gg-media-tile" title={[favoriteFile(m), m.alt_text, m.tags.length && `Tags: ${m.tags.join(", ")}`].filter(Boolean).join("\n")}>
+        <div className="gg-media-tile" onMouseOver={() => onPoint(true)} onMouseLeave={() => onPoint(false)} onFocus={() => onPoint(true)} onBlur={() => onPoint(false)}
+            title={[favoriteFile(m), m.alt_text, m.tags.length && `Tags: ${m.tags.join(", ")}`].filter(Boolean).join("\n")}>
             <button type="button" className="gg-media-send" aria-label={`Send ${m.name}`} onClick={onSend}>
                 <span className="gg-media-preview">
                     {src && !failed ? <img src={src} alt={m.alt_text ?? ""} loading="lazy" onError={() => setFailed(1)} />
@@ -127,7 +149,7 @@ function Tile({ media: m, onSend }: { media: Favorite; onSend: () => void; }) {
                 <button type="button" aria-label={`Edit ${m.name}`} onClick={() => openEditor("Edit Favorite", { name: m.name, alt: m.alt_text ?? "", tags: m.tags }, d => editFavorite(m.id, d))}>
                     <PencilIcon width={16} height={16} />
                 </button>
-                <button type="button" aria-label={`Remove ${m.name}`} onClick={() => confirmDelete(m)}>
+                <button type="button" aria-label={`Remove ${m.name}`} title="Remove (hold Shift to skip the question)" onClick={e => e.shiftKey ? remove(m) : confirmDelete(m)}>
                     <DeleteIcon width={16} height={16} />
                 </button>
             </span>
@@ -135,13 +157,15 @@ function Tile({ media: m, onSend }: { media: Favorite; onSend: () => void; }) {
     );
 }
 
+const remove = (m: Favorite) => deleteFavorite(m.id).catch(e => showToast({ text: `Could not remove it: ${describe(e)}`, variant: "critical" }));
+
 const confirmDelete = (m: Favorite) => confirmAction({
     title: `Remove "${m.name}" from Favorites?`,
     subtitle: (m.stored ? "Fluxer deletes its copy of the file, which can't be undone." : "It is removed from your Fluxer favorites.")
         + (isGifCopy(m.id) ? " This is the copy one of your favorite GIFs uses on Fluxer, where that favorite will stop working." : ""),
     confirmText: "Remove",
     variant: "critical",
-    onConfirm: () => deleteFavorite(m.id).catch(e => showToast({ text: `Could not remove it: ${describe(e)}`, variant: "critical" }))
+    onConfirm: () => remove(m)
 });
 
 interface Details { name: string; alt: string; tags: string[]; }
