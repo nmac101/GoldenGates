@@ -12,7 +12,7 @@ DISCORD ?= $(HOME)/.config/discord
 build: Equicord/node_modules
 	rm -rf $(PLUGIN)
 	mkdir -p $(PLUGIN)
-	cp *.ts *.tsx $(PLUGIN)/
+	cp *.ts *.tsx *.css $(PLUGIN)/
 	cd Equicord && $(PNPM) build
 
 inject: build

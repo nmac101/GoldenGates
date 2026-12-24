@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, SavedMedia, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -1099,6 +1099,7 @@ function onDispatch(t: string, raw: any) {
         setFolders(raw.guild_folders);
         return relayout();
     }
+    if (t.startsWith("FAVORITE_MEME_")) return savedMediaChanged();
     if (t === "VOICE_SERVER_UPDATE") return void onVoiceServer(raw);
     if (t === "VOICE_STATE_UPDATE") return onVoiceState(raw);
     if (t === "CALL_CREATE" || t === "CALL_UPDATE" || t === "CALL_DELETE") return onCall(t, raw);
@@ -2227,12 +2228,13 @@ const EXTENSIONS: Record<string, string> = { "image/gif": "gif", "image/webp": "
  * Sends files the way Discord sends ones you attach, so it shows the upload, and in a Fluxer chat they go the same
  * path as any file sent there. `reply`: as a reply to the message being replied to, if any.
  */
-async function sendFiles(channelId: string, files: File[], reply: boolean, content = "", extra: object = {}) {
+async function sendFiles(channelId: string, files: File[], reply: boolean, content = "", extra: object = {}, alt?: string) {
     if (!files.length) return void await sendMessage(channelId, { content }, false, extra);
     await UploadHandler.promptToUpload(files, ChannelStore.getChannel(channelId), DraftType.ChannelMessage);
     const uploads = [...UploadAttachmentStore.getUploads(channelId, DraftType.ChannelMessage)];
     const mine = uploads.filter(({ item }: any) => files.includes(item.file));
     if (mine.length < files.length) throw new Error("Discord did not accept the file");
+    if (alt) for (const u of mine as any[]) u.description = alt;
     // whatever else was in the message box stays there
     UploadManager.setUploads({ uploads: uploads.filter(u => !mine.includes(u)), channelId, draftType: DraftType.ChannelMessage });
     const pending = reply ? PendingReplyStore.getPendingReply(channelId) : undefined;
@@ -2284,6 +2286,75 @@ export function unfavoriteGif(discordUrl: string) {
     gifsChanged();
     editPrefs(bytes => withoutFavoriteGif(bytes, url))
         .catch(e => logger.error("Could not remove the favorite GIF on Fluxer", e));
+}
+
+// ---- Saved media ----
+
+export const isConnected = () => gateOpen;
+const mediaListeners = new Set<() => void>();
+const savedMediaChanged = () => mediaListeners.forEach(f => f());
+export const onSavedMediaChange = (f: () => void) => (mediaListeners.add(f), () => void mediaListeners.delete(f));
+
+/** A request about saved media. A refusal throws with Fluxer's own reason. */
+async function mediaRequest(method: string, path: string, body?: object) {
+    const { status, text } = await Native.request(token, method, path, body && JSON.stringify(body));
+    let data: any;
+    try {
+        data = text ? JSON.parse(text) : null;
+    } catch { }
+    if (status >= 300) throw new Error(data?.errors?.[0]?.message ?? data?.message ?? `HTTP ${status}`);
+    return data;
+}
+
+export async function savedMedia(): Promise<SavedMedia[]> {
+    const list = fix(await mediaRequest("GET", "/users/@me/memes"));
+    await flush();
+    return list;
+}
+
+/** Saves a file of a message, or media embedded in it. Fluxer copies its own attachment, and fetches anything else. */
+export async function saveMedia(message: { id: string; channel_id: string; }, file: { id?: string; url: string; }, d: { name: string; alt: string; tags: string[]; }) {
+    const own = file.id && ids.has(message.channel_id);
+    await mediaRequest("POST", own ? `/channels/${message.channel_id}/messages/${message.id}/memes` : "/users/@me/memes", {
+        ...(own ? { attachment_id: file.id } : { url: file.url }), name: d.name, alt_text: d.alt || undefined, tags: d.tags
+    });
+    savedMediaChanged();
+}
+
+export async function editMedia(id: string, d: { name: string; alt: string; tags: string[]; }) {
+    await mediaRequest("PATCH", `/users/@me/memes/${id}`, { name: d.name, alt_text: d.alt || null, tags: d.tags });
+    savedMediaChanged();
+}
+
+export async function deleteMedia(id: string) {
+    await mediaRequest("DELETE", `/users/@me/memes/${id}`);
+    savedMediaChanged();
+}
+
+/** Whether it is the copy a favorite GIF hosted on Discord has on Fluxer */
+export const isGifCopy = (id: string) => Object.values(stored.hosted ?? {}).some(h => h.meme === id);
+
+/** Sends saved media: in a Fluxer chat Fluxer attaches its copy, in a Discord chat the file is uploaded under its name. */
+export async function sendSavedMedia(channelId: string, m: SavedMedia) {
+    try {
+        if (!ids.has(channelId)) {
+            const { bytes } = await Native.downloadFile(m.url);
+            return await sendFiles(channelId, [new File([bytes as Uint8Array<ArrayBuffer>], m.filename, { type: m.content_type })], true, "", {}, m.alt_text ?? undefined);
+        }
+        const pending = PendingReplyStore.getPendingReply(channelId);
+        const reply: any = pending && MessageActions.getSendMessageOptionsForReply(pending);
+        await RestAPI.post({
+            url: `/channels/${channelId}/messages`,
+            body: {
+                favorite_meme_id: m.id, message_reference: reply?.messageReference,
+                allowed_mentions: reply?.allowedMentions && { parse: reply.allowedMentions.parse, replied_user: reply.allowedMentions.repliedUser }
+            }
+        });
+        if (pending) FluxDispatcher.dispatch({ type: "DELETE_PENDING_REPLY", channelId });
+    } catch (e: any) {
+        logger.error("Could not send the saved media", e);
+        notify(`Could not send ${m.name}: ${e?.body?.message ?? e?.message ?? e}`);
+    }
 }
 
 /** The ID of the Personal Notes channel, once it is in Discord. */

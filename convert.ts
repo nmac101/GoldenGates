@@ -668,3 +668,37 @@ export function discordError(body: any) {
     }
     return out;
 }
+
+// ---- Saved media ----
+
+/** An entry of Fluxer's saved media (what its API calls a favorite meme) */
+export interface SavedMedia {
+    id: string; name: string; alt_text: string | null; tags: string[]; filename: string; content_type: string;
+    size: number; duration: number | null; is_gifv: boolean; url: string;
+}
+
+/** Sorted the way Fluxer's own picker does it: an animated image or a silent GIF video is a GIF, not an image or video */
+export function mediaKind(m: Pick<SavedMedia, "content_type" | "is_gifv">) {
+    const type = m.content_type.toLowerCase();
+    return type.includes("gif") || m.is_gifv ? "gif" : type.split("/")[0];
+}
+
+/** The file type to show: the file's own extension, else its MIME subtype */
+export const extension = (m: Pick<SavedMedia, "filename" | "content_type">) =>
+    (m.filename.match(/\.(\w{1,5})$/)?.[1] ?? m.content_type.split("/")[1] ?? "file").toUpperCase();
+
+/** Saved media of one kind ("all" for every one) with each word of the query in its name, alt text, file name or tags. */
+export function filterMedia(list: SavedMedia[], kind: string, query: string) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return list.filter(m => {
+        if (kind !== "all" && mediaKind(m) !== kind) return false;
+        const text = [m.name, m.alt_text ?? "", m.filename, ...m.tags].join("\n").toLowerCase();
+        return words.every(w => text.includes(w.replace(/^#(?=.)/, "")));
+    });
+}
+
+export const parseTags = (s: string) => [...new Set(s.split(",").map(t => t.trim()).filter(Boolean))];
+
+/** The name Fluxer suggests for a file: its title, or its file name without the extension and separators */
+export const mediaName = (a: { title?: string; filename?: string; }) =>
+    (a.title?.trim() || (a.filename ?? "").replace(/\.[^.]+$/, "").replace(/[-_]/g, " ").trim() || "Media").slice(0, 100);
