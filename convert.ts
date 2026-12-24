@@ -669,30 +669,36 @@ export function discordError(body: any) {
     return out;
 }
 
-// ---- Saved media ----
+// ---- Favorites ----
 
-/** An entry of Fluxer's saved media (what its API calls a favorite meme) */
-export interface SavedMedia {
-    id: string; name: string; alt_text: string | null; tags: string[]; filename: string; content_type: string;
-    size: number; duration: number | null; is_gifv: boolean; url: string;
+/** An item of Fluxer's Favorites. Its media is a stored copy, a file of a message, a GIF provider's GIF or a link. */
+export interface Favorite {
+    id: string; kind: string; name: string; alt_text: string | null; tags: string[]; url: string; proxy_url: string | null;
+    content_type: string | null; duration: number | null; media: Record<string, { proxy_src: string; }> | null;
+    source: { provider: string | null; slug: string | null; url: string | null; }; status: string; stored: boolean;
 }
 
-/** Sorted the way Fluxer's own picker does it: an animated image or a silent GIF video is a GIF, not an image or video */
-export function mediaKind(m: Pick<SavedMedia, "content_type" | "is_gifv">) {
-    const type = m.content_type.toLowerCase();
-    return type.includes("gif") || m.is_gifv ? "gif" : type.split("/")[0];
+/** The name of the file behind a favorite, or "" for an address without one */
+export function favoriteFile(f: Pick<Favorite, "url">) {
+    const name = URL.parse(f.url)?.pathname.split("/").pop() ?? "";
+    try {
+        return decodeURIComponent(name);
+    } catch {
+        return name;
+    }
 }
 
-/** The file type to show: the file's own extension, else its MIME subtype */
-export const extension = (m: Pick<SavedMedia, "filename" | "content_type">) =>
-    (m.filename.match(/\.(\w{1,5})$/)?.[1] ?? m.content_type.split("/")[1] ?? "file").toUpperCase();
+/** The file type to show: the file's own extension, else its MIME subtype. A GIF provider's address names no file. */
+export const extension = (f: Pick<Favorite, "kind" | "url" | "content_type" | "source">) =>
+    (f.kind === "link" ? "link" : f.source.provider ? "gif"
+        : favoriteFile(f).match(/\.(\w{1,5})$/)?.[1] ?? f.content_type?.split("/")[1] ?? f.kind).toUpperCase();
 
-/** Saved media of one kind ("all" for every one) with each word of the query in its name, alt text, file name or tags. */
-export function filterMedia(list: SavedMedia[], kind: string, query: string) {
+/** Favorites of one kind ("all" for every one) with each word of the query in the name, alt text, file name or tags. */
+export function filterFavorites(list: Favorite[], kind: string, query: string) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-    return list.filter(m => {
-        if (kind !== "all" && mediaKind(m) !== kind) return false;
-        const text = [m.name, m.alt_text ?? "", m.filename, ...m.tags].join("\n").toLowerCase();
+    return list.filter(f => {
+        if (kind !== "all" && f.kind !== kind) return false;
+        const text = [f.name, f.alt_text ?? "", favoriteFile(f), f.source.slug ?? "", ...f.tags].join("\n").toLowerCase();
         return words.every(w => text.includes(w.replace(/^#(?=.)/, "")));
     });
 }

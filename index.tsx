@@ -13,7 +13,7 @@ import { FluxDispatcher, React, Tooltip, UserStore } from "@webpack/common";
 
 import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
-import { messageMenu, savedMediaPanel, savedMediaTab } from "./media";
+import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -80,17 +80,18 @@ export default definePlugin({
     settings,
 
     contextMenus: { message: messageMenu },
+    chatBarButton: favoritesButton,
 
     patches: [
         {
-            // Fluxer's saved media, as a tab of the GIF, sticker and emoji picker
+            // Fluxer's Favorites, as a tab of the GIF, sticker and emoji picker
             find: "#{intl::EXPRESSION_PICKER_CATEGORIES_A11Y_LABEL}",
             replacement: [{
                 match: /children:\[(\i),\i,\i(?=,\i&&\i&&\(0,\i\.jsx\)\(\i,\{id:\i\.\i,"aria-controls":\i\.\i,"aria-selected":(\i)===\i\.\i\.SOUNDBOARD)/,
-                replace: "$&,$self.savedMediaTab($1,$2)"
+                replace: "$&,$self.favoritesTab($1,$2)"
             }, {
                 match: /(\i)===\i\.\i\.STICKER&&\i\?\(0,\i\.jsx\)\(\i,\{isLoading:\i,channel:(\i),.{0,60}?closePopout:(\i),/,
-                replace: "$self.savedMediaPanel($1,$2,$3),$&"
+                replace: "$self.favoritesPanel($1,$2,$3),$&"
             }]
         },
         {
@@ -592,8 +593,8 @@ export default definePlugin({
     unfavoriteGif,
     gifKey,
     favoriteGif,
-    savedMediaTab,
-    savedMediaPanel,
+    favoritesTab,
+    favoritesPanel,
     setSidebarLink(component: typeof SidebarLink) {
         return SidebarLink = component;
     },

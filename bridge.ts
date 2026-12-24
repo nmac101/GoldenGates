@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, SavedMedia, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -1099,7 +1099,7 @@ function onDispatch(t: string, raw: any) {
         setFolders(raw.guild_folders);
         return relayout();
     }
-    if (t.startsWith("FAVORITE_MEME_")) return savedMediaChanged();
+    if (t.startsWith("FAVORITE")) return favoritesChanged();
     if (t === "VOICE_SERVER_UPDATE") return void onVoiceServer(raw);
     if (t === "VOICE_STATE_UPDATE") return onVoiceState(raw);
     if (t === "CALL_CREATE" || t === "CALL_UPDATE" || t === "CALL_DELETE") return onCall(t, raw);
@@ -2122,6 +2122,13 @@ async function hostOnFluxer(urls: string[], discord: Record<string, FavoriteGif>
     const fresh = new Map<string, string>((res?.body?.refreshed_urls ?? []).map((r: any) => [r.original, r.refreshed]));
     for (const url of todo) {
         const src = discord[url].src;
+        // Fluxer keeps a broken link in Favorites for a file that is gone, a new one each time it is asked
+        const gone = await Native.downloadFile(fresh.get(url) || src).then(() => null, e => e);
+        if (gone) {
+            hostingFailed.add(url);
+            logger.warn("A favorite GIF hosted on Discord can't be downloaded, so Fluxer gets no copy of it:", gone);
+            continue;
+        }
         const made = await Native.request(token, "POST", "/users/@me/memes", JSON.stringify({ url: fresh.get(url) || src }));
         if (made.status === 429) {
             scheduleGifSync((Number(JSON.parse(made.text).retry_after) || 60) * 1000);
@@ -2288,15 +2295,15 @@ export function unfavoriteGif(discordUrl: string) {
         .catch(e => logger.error("Could not remove the favorite GIF on Fluxer", e));
 }
 
-// ---- Saved media ----
+// ---- Favorites (images, GIFs, videos, audio, stickers and links kept on Fluxer) ----
 
 export const isConnected = () => gateOpen;
-const mediaListeners = new Set<() => void>();
-const savedMediaChanged = () => mediaListeners.forEach(f => f());
-export const onSavedMediaChange = (f: () => void) => (mediaListeners.add(f), () => void mediaListeners.delete(f));
+const favoriteListeners = new Set<() => void>();
+const favoritesChanged = () => favoriteListeners.forEach(f => f());
+export const onFavoritesChange = (f: () => void) => (favoriteListeners.add(f), () => void favoriteListeners.delete(f));
 
-/** A request about saved media. A refusal throws with Fluxer's own reason. */
-async function mediaRequest(method: string, path: string, body?: object) {
+/** A request about favorites. A refusal throws with Fluxer's own reason. */
+async function favoritesRequest(method: string, path: string, body?: object) {
     const { status, text } = await Native.request(token, method, path, body && JSON.stringify(body));
     let data: any;
     try {
@@ -2306,54 +2313,76 @@ async function mediaRequest(method: string, path: string, body?: object) {
     return data;
 }
 
-export async function savedMedia(): Promise<SavedMedia[]> {
-    const list = fix(await mediaRequest("GET", "/users/@me/memes"));
+/** Every favorite, newest first */
+export async function favorites(): Promise<Favorite[]> {
+    const items: any[] = [];
+    let cursor: string | null = null;
+    do {
+        const page: any = await favoritesRequest("GET", `/users/@me/favorites?limit=500${cursor ? `&cursor=${cursor}` : ""}`);
+        items.push(...page.items);
+        cursor = page.next_cursor;
+    } while (cursor);
+    const list = fix(items);
     await flush();
     return list;
 }
 
-/** Saves a file of a message, or media embedded in it. Fluxer copies its own attachment, and fetches anything else. */
-export async function saveMedia(message: { id: string; channel_id: string; }, file: { id?: string; url: string; }, d: { name: string; alt: string; tags: string[]; }) {
+export const isFluxerMedia = (url: string) => fluxerHosts().includes(URL.parse(url)?.host ?? "");
+
+/**
+ * Adds a file of a message, or media embedded in it. Through the routes of the older saved media, since those keep a copy
+ * of the file: a favorite is otherwise only a link, and one to Discord expires.
+ */
+export async function addFavorite(message: { id: string; channel_id: string; }, file: { id?: string; url: string; }, d: { name: string; alt: string; tags: string[]; }) {
     const own = file.id && ids.has(message.channel_id);
-    await mediaRequest("POST", own ? `/channels/${message.channel_id}/messages/${message.id}/memes` : "/users/@me/memes", {
+    await favoritesRequest("POST", own ? `/channels/${message.channel_id}/messages/${message.id}/memes` : "/users/@me/memes", {
         ...(own ? { attachment_id: file.id } : { url: file.url }), name: d.name, alt_text: d.alt || undefined, tags: d.tags
     });
-    savedMediaChanged();
+    favoritesChanged();
 }
 
-export async function editMedia(id: string, d: { name: string; alt: string; tags: string[]; }) {
-    await mediaRequest("PATCH", `/users/@me/memes/${id}`, { name: d.name, alt_text: d.alt || null, tags: d.tags });
-    savedMediaChanged();
+export async function editFavorite(id: string, d: { name: string; alt: string; tags: string[]; }) {
+    await favoritesRequest("PATCH", `/users/@me/favorites/${id}`, { name: d.name, alt_text: d.alt || null, tags: d.tags });
+    favoritesChanged();
 }
 
-export async function deleteMedia(id: string) {
-    await mediaRequest("DELETE", `/users/@me/memes/${id}`);
-    savedMediaChanged();
+export async function deleteFavorite(id: string) {
+    await favoritesRequest("DELETE", `/users/@me/favorites/${id}`);
+    favoritesChanged();
 }
 
 /** Whether it is the copy a favorite GIF hosted on Discord has on Fluxer */
 export const isGifCopy = (id: string) => Object.values(stored.hosted ?? {}).some(h => h.meme === id);
 
-/** Sends saved media: in a Fluxer chat Fluxer attaches its copy, in a Discord chat the file is uploaded under its name. */
-export async function sendSavedMedia(channelId: string, m: SavedMedia) {
+/**
+ * Sends a favorite. A GIF provider's GIF or a link goes as its address. A file on Fluxer is attached by Fluxer in a
+ * Fluxer chat, and uploaded under its own name in a Discord chat, which must not get Fluxer's address.
+ */
+export async function sendFavorite(channelId: string, f: Favorite) {
     try {
-        if (!ids.has(channelId)) {
-            const { bytes } = await Native.downloadFile(m.url);
-            return await sendFiles(channelId, [new File([bytes as Uint8Array<ArrayBuffer>], m.filename, { type: m.content_type })], true, "", {}, m.alt_text ?? undefined);
+        const toFluxer = ids.has(channelId);
+        const isLink = !!f.source.provider || !isFluxerMedia(f.url) || toFluxer && f.kind === "link";
+        if (!toFluxer && !isLink) {
+            const { bytes, type } = await Native.downloadFile(f.url);
+            return await sendFiles(channelId, [new File([bytes as Uint8Array<ArrayBuffer>], favoriteFile(f), { type: f.content_type ?? type })], true, "", {}, f.alt_text ?? undefined);
         }
         const pending = PendingReplyStore.getPendingReply(channelId);
         const reply: any = pending && MessageActions.getSendMessageOptionsForReply(pending);
-        await RestAPI.post({
-            url: `/channels/${channelId}/messages`,
-            body: {
-                favorite_meme_id: m.id, message_reference: reply?.messageReference,
-                allowed_mentions: reply?.allowedMentions && { parse: reply.allowedMentions.parse, replied_user: reply.allowedMentions.repliedUser }
-            }
-        });
+        if (isLink) {
+            await sendMessage(channelId, { content: f.source.provider && f.source.url || f.url }, false, reply ?? {});
+        } else {
+            await RestAPI.post({
+                url: `/channels/${channelId}/messages`,
+                body: {
+                    favorite_item_id: f.id, message_reference: reply?.messageReference,
+                    allowed_mentions: reply?.allowedMentions && { parse: reply.allowedMentions.parse, replied_user: reply.allowedMentions.repliedUser }
+                }
+            });
+        }
         if (pending) FluxDispatcher.dispatch({ type: "DELETE_PENDING_REPLY", channelId });
     } catch (e: any) {
-        logger.error("Could not send the saved media", e);
-        notify(`Could not send ${m.name}: ${e?.body?.message ?? e?.message ?? e}`);
+        logger.error("Could not send the favorite", e);
+        notify(`Could not send ${f.name}: ${e?.body?.message ?? e?.message ?? e}`);
     }
 }
 

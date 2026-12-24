@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterMedia, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -429,24 +429,23 @@ test("a community always has a join date, or Discord takes it for a preview and 
     assert.equal(guild({ id: "1", joined_at: "2026-01-01T00:00:00.000Z" }).joined_at, "2026-01-01T00:00:00.000Z");
 });
 
-test("saved media is found by type, name, alt text, file name and tags", () => {
-    const m = (id, content_type, filename, extra = {}) => ({ id, name: id, alt_text: null, tags: [], filename, content_type, is_gifv: false, ...extra });
+test("favorites are found by kind, name, alt text, file name and tags", () => {
+    const f = (name, kind, content_type, url, extra = {}) => ({ name, kind, content_type, url, alt_text: null, tags: [], source: { provider: null, slug: null, url }, ...extra });
     const list = [
-        m("Red panda", "image/png", "a1.png", { tags: ["animal", "cute"] }), m("dance", "image/gif", "dance.gif"),
-        m("loop", "video/mp4", "loop.mp4", { is_gifv: true }), m("trip", "video/quicktime", "IMG_1.mov", { alt_text: "A red car" }), m("song", "audio/mpeg", "song.mp3")
+        f("Red panda", "image", "image/png", "https://m/attachments/1/2/a1.png?ex=1", { tags: ["animal", "cute"] }),
+        f("goo", "gif", "video/mp4", "https://klipy.com/gifs/black-goo", { source: { provider: "klipy", slug: "black-goo" } }),
+        f("trip", "video", "video/quicktime", "https://m/attachments/1/2/IMG%201.mov", { alt_text: "A red car" }),
+        f("song", "audio", "audio/ogg", "https://m/attachments/1/2/song"), f("page", "link", null, "https://example.com/")
     ];
-    const found = (kind, query) => filterMedia(list, kind, query).map(x => x.id);
+    const found = (kind, query) => filterFavorites(list, kind, query).map(x => x.name);
     assert.equal(found("all", " ").length, 5);
-    assert.deepEqual(found("image", ""), ["Red panda"]);
-    assert.deepEqual(found("gif", ""), ["dance", "loop"]);
-    assert.deepEqual(found("video", ""), ["trip"]);
-    assert.deepEqual(found("audio", ""), ["song"]);
+    assert.deepEqual(found("gif", ""), ["goo"]);
     assert.deepEqual(found("all", "RED"), ["Red panda", "trip"]);
     assert.deepEqual(found("all", "red #cute"), ["Red panda"]);
-    assert.deepEqual(found("all", ".mov"), ["trip"]);
+    assert.deepEqual(found("all", "img 1.mov"), ["trip"]);
+    assert.deepEqual(list.map(extension), ["PNG", "GIF", "MOV", "OGG", "LINK"]);
+    assert.equal(favoriteFile({ url: "https://m/a/100%.png" }), "100%.png");
 
-    assert.equal(extension(list[3]), "MOV");
-    assert.equal(extension({ filename: "file", content_type: "audio/ogg" }), "OGG");
     assert.deepEqual(parseTags("a, b c ,,a"), ["a", "b c"]);
     assert.equal(mediaName({ filename: "my_cool-cat.v2.png" }), "my cool cat.v2");
     assert.equal(mediaName({ filename: ".png", title: "" }), "Media");

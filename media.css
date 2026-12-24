@@ -9,7 +9,7 @@
 .gg-media-send { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; width: 100%; padding: 4px; border-radius: 8px; background: var(--background-mod-subtle); color: var(--text-default); text-align: start; }
 .gg-media-send:hover { background: var(--background-mod-normal); }
 .gg-media-preview { position: relative; display: flex; align-items: center; justify-content: center; height: 110px; overflow: hidden; border-radius: 4px; font-size: 40px; }
-.gg-media-preview img { width: 100%; height: 100%; object-fit: contain; }
+.gg-media-preview :is(img, video) { width: 100%; height: 100%; object-fit: contain; }
 .gg-media-type { position: absolute; bottom: 4px; left: 4px; padding: 1px 4px; border-radius: 4px; background: rgb(0 0 0 / 70%); color: white; font-size: 10px; font-weight: 600; }
 .gg-media-name, .gg-media-tags { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .gg-media-tags { color: var(--text-muted); }
