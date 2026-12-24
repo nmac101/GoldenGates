@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -293,19 +293,27 @@ test("favorite GIFs come out of Fluxer's preferences in Discord's shape, and one
 });
 
 test("mirroring favorite GIFs keeps both platforms the same", () => {
-    const none = () => false;
     // first time: everything, Fluxer's first
-    assert.deepEqual(mirrorGifs(["d1", "both"], ["f1", "both"], undefined, none), ["f1", "both", "d1"]);
+    assert.deepEqual(mirrorGifs(["d1", "both"], ["f1", "both"], undefined), ["f1", "both", "d1"]);
     const last = ["f1", "both", "d1"];
     // nothing changed
-    assert.deepEqual(mirrorGifs(["both", "d1", "f1"], ["f1", "both", "d1"], last, none), last);
+    assert.deepEqual(mirrorGifs(["both", "d1", "f1"], ["f1", "both", "d1"], last), last);
     // removed on Fluxer: gone from both. Added on Fluxer: on top
-    assert.deepEqual(mirrorGifs(["f1", "both", "d1"], ["new", "f1", "both"], last, none), ["new", "f1", "both"]);
+    assert.deepEqual(mirrorGifs(["f1", "both", "d1"], ["new", "f1", "both"], last), ["new", "f1", "both"]);
     // missing on Discord (it didn't save, or another Discord client removed it): put back, never removed from Fluxer
-    assert.deepEqual(mirrorGifs(["both"], ["f1", "both", "d1"], last, none), ["f1", "both", "d1"]);
+    assert.deepEqual(mirrorGifs(["both"], ["f1", "both", "d1"], last), ["f1", "both", "d1"]);
     // a GIF that can't go to Discord stays as long as Fluxer has it
-    assert.deepEqual(mirrorGifs(["both"], ["att", "both"], ["att", "both"], url => url === "att"), ["att", "both"]);
-    assert.deepEqual(mirrorGifs(["both"], ["both"], ["att", "both"], url => url === "att"), ["both"]);
+    assert.deepEqual(mirrorGifs(["both"], ["att", "both"], ["att", "both"]), ["att", "both"]);
+    assert.deepEqual(mirrorGifs(["both"], ["both"], ["att", "both"]), ["both"]);
+    // a Fluxer attachment starred in Discord goes to Fluxer
+    assert.deepEqual(mirrorGifs(["att", "both"], ["both"], ["both"]), ["att", "both"]);
+});
+
+test("the picker lists both platforms' favorites in the mirrored order", () => {
+    // Discord counts its two (2, 1); the Fluxer-only one comes numbered by Fluxer's list; "new" was just starred
+    const gifs = { d1: { order: 2 }, d2: { order: 1 }, att: { order: -2 }, new: { order: 3 } };
+    const ordered = orderGifs(gifs, ["d1", "att", "d2"]);
+    assert.deepEqual(Object.keys(ordered).sort((a, b) => ordered[b].order - ordered[a].order), ["new", "d1", "att", "d2"]);
 });
 
 test("emoji are found in text as tokens and as FakeNitro links", () => {

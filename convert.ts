@@ -574,18 +574,29 @@ export function setFavoriteGifs(prefs: Uint8Array, urls: string[], discord: Reco
 /**
  * The favorite GIFs both platforms should have, top first. `discord` and `fluxer` are each platform's list, top first;
  * `last` is Fluxer's list as of the previous mirroring, which tells a GIF removed on Fluxer from one added on Discord.
- * Without one (the first mirroring) every GIF of both is kept, Fluxer's first. `fluxerOnly` GIFs can't go to Discord.
+ * Without one (the first mirroring) every GIF of both is kept, Fluxer's first.
  *
  * A GIF missing on Discord is never taken as removed there: Discord saves its list on its own schedule and may not
  * have saved it yet. Removing a favorite in Discord's picker removes it on Fluxer directly.
  */
-export function mirrorGifs(discord: string[], fluxer: string[], last: string[] | undefined, fluxerOnly: (url: string) => boolean) {
+export function mirrorGifs(discord: string[], fluxer: string[], last: string[] | undefined) {
     const inFluxer = new Set(fluxer), before = new Set(last ?? []);
     // On Discord only: added there, unless Fluxer had it at the previous mirroring and so it was removed on Fluxer
-    const keep = (url: string) => inFluxer.has(url) || !fluxerOnly(url) && !before.has(url);
+    const keep = (url: string) => inFluxer.has(url) || !before.has(url);
     const added = [...fluxer, ...discord].filter(url => !before.has(url));
     const kept = (last ?? []).filter(url => inFluxer.has(url) || discord.includes(url));
     return [...new Set([...added, ...kept])].filter(keep);
+}
+
+/**
+ * The picker's favorites, Discord's and the Fluxer-only ones, numbered together by the mirrored list (`mirrored`, top
+ * first): each platform's own numbers count a different list. What isn't mirrored yet was just added, and goes on top.
+ */
+export function orderGifs<T extends { order: number; }>(gifs: Record<string, T>, mirrored: string[]): Record<string, T> {
+    const place = new Map(mirrored.map((url, i) => [url, mirrored.length - i]));
+    const added = Object.keys(gifs).filter(url => !place.has(url)).sort((a, b) => gifs[a].order - gifs[b].order);
+    added.forEach((url, i) => place.set(url, mirrored.length + 1 + i));
+    return Object.fromEntries(Object.entries(gifs).map(([url, g]) => [url, { ...g, order: place.get(url)! }]));
 }
 
 // ---- Emoji in message text ----
