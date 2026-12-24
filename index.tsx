@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
 import { ids, leaksJson } from "./scan";
 
@@ -351,7 +351,7 @@ export default definePlugin({
             }
         },
         {
-            // Unfavoriting a GIF
+            // Favoriting and unfavoriting a GIF
             find: "GIF_UNFAVORITED,{total_num_favorited",
             replacement: [{
                 // inside the update, which other plugins (FavoriteAnything) leave alone when they wrap the function
@@ -361,6 +361,10 @@ export default definePlugin({
                 // the address a favorite is saved, looked up and removed under
                 match: /function \i\((\i)\)\{(?=let \i=\i\.\i\.toURLSafe\(\1\);return null==\i\?\1:)/,
                 replace: "$&$1=$self.gifKey($1);"
+            }, {
+                // Favoriting one: a Fluxer attachment goes to Fluxer. Returning false tells Discord nothing changed
+                match: /function \i\((\i),(\i),\i\)\{(?=[^{}]{0,40}\.max\(Object\.values\(\1\.gifs\))/,
+                replace: "$&if($self.favoriteGif($2))return false;"
             }]
         },
         {
@@ -573,6 +577,7 @@ export default definePlugin({
     withFluxerGifs,
     unfavoriteGif,
     gifKey,
+    favoriteGif,
     setSidebarLink(component: typeof SidebarLink) {
         return SidebarLink = component;
     },

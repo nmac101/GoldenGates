@@ -973,6 +973,7 @@ async function openGate(d: any) {
     mirrorPresence();
     // Discord's favorite GIFs, which it loads only when asked, for mirroring
     Frecency().loadIfNecessary?.();
+    loadStarred().catch(e => logger.error("Could not read the favorite GIFs waiting for Fluxer", e));
     scheduleGifSync();
     onReady(d);
     for (const [t, data] of held.splice(0)) onDispatch(t, data);
@@ -1013,6 +1014,7 @@ function forget() {
     folders = [];
     stored = {};
     fluxerGifs = {};
+    starred = {};
 }
 
 /** Called whenever Discord's own gateway is (re)connected. */
@@ -2053,9 +2055,38 @@ function fluxerOnly(url: string) {
 }
 
 let gifTimer: ReturnType<typeof setTimeout> | undefined;
+let gifSync: Promise<void> = Promise.resolve(); // one mirroring at a time
 function scheduleGifSync(delay = 1500) {
     clearTimeout(gifTimer);
-    gifTimer = setTimeout(() => syncGifs().catch(e => logger.error("Could not mirror the favorite GIFs", e)), delay);
+    gifTimer = setTimeout(() => {
+        gifSync = gifSync.then(syncGifs).catch(e => {
+            logger.error("Could not mirror the favorite GIFs, trying again in a minute", e);
+            scheduleGifSync(60_000);
+        });
+    }, delay);
+}
+
+// Fluxer attachments starred in Discord that Fluxer doesn't have yet. Kept on this machine, so that neither Fluxer being
+// out of reach nor a restart loses one.
+const STARRED_KEY = "GoldenGates_starred";
+let starred: Record<string, FavoriteGif> = {};
+function setStarred(gifs: typeof starred) {
+    starred = gifs;
+    DataStore.set(STARRED_KEY, { fluxerId: selfId, gifs }).catch(e => logger.error("Could not keep a favorite GIF on this machine", e));
+}
+async function loadStarred() {
+    const saved = await DataStore.get(STARRED_KEY);
+    starred = saved?.fluxerId === selfId ? saved.gifs : {};
+    if (Object.keys(starred).length) gifsChanged();
+}
+
+/** Discord is about to add a favorite. Returns true for one that has to stay off Discord, which goes to Fluxer instead. */
+export function favoriteGif({ url, src, format, width, height }: FavoriteGif & { url: string; }) {
+    const key = gifKey(url);
+    if (!started || !fluxerOnly(key)) return false;
+    setStarred({ ...starred, [key]: { format, src, width, height, order: Date.now() } });
+    gifsChanged();
+    return true;
 }
 
 // A Discord favorite hosted on Discord's CDN would go out from the Fluxer app as a link to Discord, which expires. Fluxer
@@ -2076,7 +2107,7 @@ const toDiscordUrl = (url: string) => Object.entries(stored.hosted ?? {}).find((
  * The address a favorite is kept under, for the one Discord is about to add, look up or remove. A Fluxer attachment's
  * signature changes, so it is left out, as Discord does with its own attachments; a copy counts as its Discord original.
  */
-export const gifKey = (url: string) => gateOpen && isAttachment(url) && fluxerHosts().includes(URL.parse(url)!.host) ? toDiscordUrl(withoutSignature(url)) : url;
+export const gifKey = (url: string) => started && isAttachment(url) && fluxerHosts().includes(URL.parse(url)!.host) ? toDiscordUrl(withoutSignature(url)) : url;
 /** Copies that failed this session (saved media full, already saved by hand, ...), not tried again until a restart */
 const hostingFailed = new Set<string>();
 
@@ -2112,11 +2143,13 @@ async function hostOnFluxer(urls: string[], discord: Record<string, FavoriteGif>
 async function syncGifs() {
     // Discord loads its favorites only when asked; mirroring against a list that isn't there would delete them all
     if (!gateOpen || !(UserSettingsProtoStore as any).hasLoaded(2)) return;
-    const discord = discordGifs();
+    const onlyDiscords = discordGifs();
+    const sending = starred;
+    const discord = { ...onlyDiscords, ...sending };
     const discordList = Object.entries(discord).sort((a, b) => b[1].order - a[1].order).map(([url]) => url);
     const fluxerList = Object.keys(fluxerGifs).map(toDiscordUrl);
-    // A Fluxer attachment starred in Discord is in Discord's list until here: it goes to Fluxer and leaves Discord's
-    const all = mirrorGifs(discordList, fluxerList, stored.gifs);
+    // One starred again right after it was removed counts as new
+    const all = mirrorGifs(discordList, fluxerList, stored.gifs?.filter(url => !(url in sending)));
 
     const onDiscord = all.filter(url => !fluxerOnly(url));
     const next = Object.fromEntries(onDiscord.map((url, i) => {
@@ -2128,10 +2161,10 @@ async function syncGifs() {
         return [url, { categoryIds: [], ...discord[url], format, src, width, height, order: onDiscord.length - i }];
     }));
     const key = (gifs: Record<string, { order: number; }>) => JSON.stringify(Object.entries(gifs).map(([url, g]) => [url, g.order]).sort());
-    if (key(next) !== key(discord) || JSON.stringify(all) !== JSON.stringify(fluxerList)) {
-        logger.info(`Mirroring favorite GIFs: ${discordList.length} on Discord and ${fluxerList.length} on Fluxer become ${onDiscord.length} and ${all.length}`);
+    if (key(next) !== key(onlyDiscords) || JSON.stringify(all) !== JSON.stringify(fluxerList)) {
+        logger.info(`Mirroring favorite GIFs: ${Object.keys(onlyDiscords).length} on Discord and ${fluxerList.length} on Fluxer become ${onDiscord.length} and ${all.length}`);
     }
-    if (key(next) !== key(discord)) {
+    if (key(next) !== key(onlyDiscords)) {
         Frecency().updateAsync("favoriteGifs", (draft: any) => {
             draft.gifs = next;
         }, 0);
@@ -2158,6 +2191,11 @@ async function syncGifs() {
             Native.request(token, "DELETE", `/users/@me/memes/${h.meme}`).catch(e => logger.error("Could not delete the copy of a favorite GIF on Fluxer", e));
         }
     }
+    // Fluxer has these now; one starred again meanwhile is a new object, and stays for the next mirroring
+    if (Object.keys(sending).length) {
+        setStarred(Object.fromEntries(Object.entries(starred).filter(([url, g]) => sending[url] !== g)));
+        redrawGifs();
+    }
     if (!done) logger.info("Fluxer asked to wait; the remaining favorite GIFs are copied later");
 }
 
@@ -2166,17 +2204,18 @@ export function onDiscordSettings(e: any) {
     if (e?.settings?.type === 2) scheduleGifSync();
 }
 
-let gifCache: [object, object, unknown, object] | undefined;
+let gifCache: [object, object, object, unknown, object] | undefined;
 
 /** What the GIF picker lists: Discord's favorites, and the Fluxer ones that can't go to Discord in their places. */
 export function withFluxerGifs(discord: Record<string, { order: number; }>) {
     if (!gateOpen) return discord;
     // a copy of a Discord favorite is listed as that favorite
-    const only = Object.keys(fluxerGifs).filter(url => toDiscordUrl(url) === url && !(url in discord) && fluxerOnly(url));
+    const fluxer = { ...starred, ...fluxerGifs };
+    const only = Object.keys(fluxer).filter(url => toDiscordUrl(url) === url && !(url in discord) && fluxerOnly(url));
     if (!only.length) return discord;
-    if (gifCache?.[0] === discord && gifCache[1] === fluxerGifs && gifCache[2] === stored.gifs) return gifCache[3];
-    const merged = orderGifs({ ...discord, ...Object.fromEntries(only.map(url => [url, { ...fluxerGifs[url], categoryIds: [] }])) }, stored.gifs ?? []);
-    gifCache = [discord, fluxerGifs, stored.gifs, merged];
+    if (gifCache?.[0] === discord && gifCache[1] === fluxerGifs && gifCache[2] === starred && gifCache[3] === stored.gifs) return gifCache[4];
+    const merged = orderGifs({ ...discord, ...Object.fromEntries(only.map(url => [url, { ...fluxer[url], categoryIds: [] }])) }, stored.gifs ?? []);
+    gifCache = [discord, fluxerGifs, starred, stored.gifs, merged];
     return merged;
 }
 
@@ -2206,7 +2245,7 @@ export function sendGifAcross(item: { url?: string; }) {
     const channelId = SelectedChannelStore.getChannelId();
     if (!gateOpen || !item?.url || !channelId) return false;
     const toFluxer = ids.has(channelId);
-    const fluxerFavorite = fluxerGifs[item.url];
+    const fluxerFavorite = fluxerGifs[item.url] ?? starred[item.url];
     const discordFavorite = (UserSettingsProtoStore as any).frecencyWithoutFetchingLatest?.favoriteGifs?.gifs?.[item.url];
     // A GIF that is a favorite on both sides is at home on both, and goes as a link as usual
     const src = !toFluxer && fluxerFavorite && !discordFavorite ? fluxerFavorite.src
@@ -2230,6 +2269,15 @@ export function sendGifAcross(item: { url?: string; }) {
 /** Unfavoriting in the picker: a GIF that is a Fluxer favorite stops being one on Fluxer too. */
 export function unfavoriteGif(discordUrl: string) {
     const url = toFluxerUrl(gifKey(discordUrl));
+    if (url in starred) {
+        const { [url]: _, ...rest } = starred;
+        setStarred(rest);
+        redrawGifs();
+        // it may be on its way to Fluxer right now
+        gifSync.then(() => editPrefs(bytes => withoutFavoriteGif(bytes, url)))
+            .catch(e => logger.error("Could not remove the favorite GIF on Fluxer", e));
+        return;
+    }
     if (!gateOpen || !(url in fluxerGifs)) return;
     const { [url]: _, ...rest } = fluxerGifs;
     fluxerGifs = rest; // right away, so the picker updates without waiting for Fluxer
