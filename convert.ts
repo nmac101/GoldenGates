@@ -676,6 +676,7 @@ export interface Favorite {
     id: string; kind: string; name: string; alt_text: string | null; tags: string[]; url: string; proxy_url: string | null;
     content_type: string | null; duration: number | null; media: Record<string, { proxy_src: string; }> | null;
     source: { provider: string | null; slug: string | null; url: string | null; }; status: string; stored: boolean;
+    width?: number | null; height?: number | null; last_used_at?: string | null;
 }
 
 /** The name of the file behind a favorite, or "" for an address without one */

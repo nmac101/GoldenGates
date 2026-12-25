@@ -1,19 +1,34 @@
-.gg-media-panel { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; padding: 8px 8px 0 16px; }
-.gg-media-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
-.gg-media-kind { padding: 4px 10px; border-radius: 8px; background: none; color: var(--text-muted); font-size: 14px; }
-.gg-media-kind:hover, .gg-media-kind[aria-pressed="true"] { background: var(--background-mod-normal); color: var(--text-default); }
-.gg-media-empty { margin: auto; padding: 16px; color: var(--text-muted); text-align: center; }
+/* The Favorites tab, laid out like Fluxer's: a rail of views, a masonry grid and a bar that says what is under the mouse */
+.gg-media-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.gg-media-header { padding: 0 16px 12px; }
+.gg-media-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--border-subtle); }
+.gg-media-rail { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 46px; flex-shrink: 0; padding: 8px 0; box-sizing: border-box; border-right: 1px solid var(--border-subtle); overflow-y: auto; scrollbar-width: none; }
+.gg-media-rail-button { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0; padding: 0; border-radius: 8px; background: none; color: var(--text-muted); }
+.gg-media-rail-button:hover { background: var(--background-mod-subtle); color: var(--text-default); }
+.gg-media-rail-button[aria-pressed="true"] { background: var(--background-mod-normal); color: var(--text-default); }
+.gg-media-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.gg-media-head { flex-shrink: 0; padding: 12px 12px 0; overflow: hidden; color: var(--text-muted); font-size: 12px; font-weight: 600; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.gg-media-empty { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: auto; padding: 16px; color: var(--text-muted); text-align: center; }
+.gg-media-empty strong { color: var(--text-default); font-size: 16px; }
 .gg-media-scroller { flex: 1; min-height: 0; }
-.gg-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; padding-bottom: 8px; }
-.gg-media-tile { position: relative; min-width: 0; }
-.gg-media-send { display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; width: 100%; padding: 4px; border-radius: 8px; background: var(--background-mod-subtle); color: var(--text-default); text-align: start; }
-.gg-media-send:hover { background: var(--background-mod-normal); }
-.gg-media-preview { position: relative; display: flex; align-items: center; justify-content: center; height: 110px; overflow: hidden; border-radius: 4px; font-size: 40px; }
-.gg-media-preview :is(img, video) { width: 100%; height: 100%; object-fit: contain; }
-.gg-media-type { position: absolute; bottom: 4px; left: 4px; padding: 1px 4px; border-radius: 4px; background: rgb(0 0 0 / 70%); color: white; font-size: 10px; font-weight: 600; }
-.gg-media-name, .gg-media-tags { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.gg-media-tags { color: var(--text-muted); }
-.gg-media-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; }
-.gg-media-tile:hover .gg-media-actions, .gg-media-actions:focus-within { opacity: 1; }
-.gg-media-actions button { display: flex; padding: 4px; border-radius: 4px; background: rgb(0 0 0 / 70%); color: white; }
+.gg-media-grid { display: flex; align-items: flex-start; gap: 8px; padding: 8px; }
+.gg-media-column { display: flex; flex-direction: column; flex: 1; gap: 8px; min-width: 0; }
+.gg-media-tile { position: relative; display: block; width: 100%; padding: 0; overflow: hidden; border-radius: 8px; background: var(--background-mod-subtle); color: var(--text-muted); transition: border-radius 0.1s; }
+.gg-media-tile:hover, .gg-media-tile:focus-visible { border-radius: 16px; }
+.gg-media-tile:active { transform: scale(0.97); }
+.gg-media-tile :is(img, video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.gg-media-tile img.gg-media-contain { object-fit: contain; }
+.gg-media-card { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 8px; }
+.gg-media-card > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; color: var(--text-default); font-size: 12px; font-weight: 600; line-height: 16px; text-align: center; overflow-wrap: anywhere; }
+.gg-media-link-card { align-items: flex-start; justify-content: flex-end; gap: 4px; }
+.gg-media-link-card > span { -webkit-line-clamp: 3; text-align: start; }
+.gg-media-badge { position: absolute; top: 4px; left: 4px; display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 20px); padding: 2px 6px; overflow: hidden; border-radius: 4px; background: rgb(0 0 0 / 80%); color: white; font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; pointer-events: none; }
+.gg-media-badge svg { flex-shrink: 0; }
+.gg-media-inspector { display: flex; align-items: center; gap: 8px; height: 48px; flex-shrink: 0; padding: 0 16px; box-sizing: border-box; border-top: 1px solid var(--border-subtle); }
+.gg-media-inspector-thumb { position: relative; display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0; overflow: hidden; border-radius: 4px; background: var(--background-mod-subtle); color: var(--text-muted); }
+.gg-media-inspector-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.gg-media-inspector-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gg-media-inspector-name, .gg-media-inspector-meta { overflow: hidden; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+.gg-media-inspector-name { color: var(--text-default); font-size: 16px; }
+.gg-media-inspector-meta { color: var(--text-muted); font-size: 12px; }
 .gg-media-form { display: flex; flex-direction: column; gap: 16px; }
