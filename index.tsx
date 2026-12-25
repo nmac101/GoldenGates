@@ -351,9 +351,11 @@ export default definePlugin({
         {
             // Picking a GIF: a favorite of the other platform is uploaded instead of linked
             find: "handleSelectGIF=",
+            all: true, // Discord has two GIF pickers, the old one and the one with the category strip
             replacement: {
-                match: /handleSelectGIF=\((\i),\i\)=>\{/,
-                replace: "$&if($self.sendGifAcross($1))return;"
+                // in the new one Enter on the category strip opens a category, which must not send the focused GIF
+                match: /handleSelectGIF=\((\i),\i\)=>\{(document\.activeElement[^;]+?\):)?/,
+                replace: (m, item, strip) => strip ? `${m}$self.sendGifAcross(${item})||` : `${m}if($self.sendGifAcross(${item}))return;`
             }
         },
         {
