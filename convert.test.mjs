@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -449,4 +449,14 @@ test("favorites are found by kind, name, alt text, file name and tags", () => {
     assert.deepEqual(parseTags("a, b c ,,a"), ["a", "b c"]);
     assert.equal(mediaName({ filename: "my_cool-cat.v2.png" }), "my cool cat.v2");
     assert.equal(mediaName({ filename: ".png", title: "" }), "Media");
+});
+
+test("a file Fluxer lists twice, as a stored copy and as a favorite GIF of the copy, is listed once", () => {
+    const list = [
+        { id: "1", url: "https://m/attachments/1/2/a.gif?ex=1", stored: false },
+        { id: "2", url: "https://m/attachments/1/2/a.gif", stored: true },
+        { id: "3", url: "https://klipy.com/gifs/b", stored: false },
+        { id: "4", url: "https://m/attachments/1/3/c.gif", stored: true }
+    ];
+    assert.deepEqual(withoutTwins(list).map(f => f.id), ["2", "3", "4"]);
 });

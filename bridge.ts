@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { withoutTwins, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -2322,7 +2322,7 @@ export async function favorites(): Promise<Favorite[]> {
         items.push(...page.items);
         cursor = page.next_cursor;
     } while (cursor);
-    const list = fix(items);
+    const list = withoutTwins(fix(items) as Favorite[]);
     await flush();
     return list;
 }

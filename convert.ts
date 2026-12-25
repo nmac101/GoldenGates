@@ -704,6 +704,16 @@ export function filterFavorites(list: Favorite[], kind: string, query: string) {
     });
 }
 
+/**
+ * Favorites without the second entry of a file Fluxer lists twice: a favorite GIF hosted on Discord gets a stored copy
+ * on Fluxer, and Fluxer makes another favorite of the copy's address when it joins the favorite GIFs.
+ */
+export function withoutTwins<T extends Pick<Favorite, "url" | "stored">>(list: T[]) {
+    const plain = (f: T) => f.url.split("?")[0];
+    const stored = new Set(list.filter(f => f.stored).map(plain));
+    return list.filter(f => f.stored || !stored.has(plain(f)));
+}
+
 export const parseTags = (s: string) => [...new Set(s.split(",").map(t => t.trim()).filter(Boolean))];
 
 /** The name Fluxer suggests for a file: its title, or its file name without the extension and separators */
