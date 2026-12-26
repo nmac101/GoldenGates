@@ -272,7 +272,7 @@ const remove = (m: Favorite) => deleteFavorite(m.id).catch(e => showToast({ text
 const confirmDelete = (m: Favorite) => confirmAction({
     title: `Remove "${m.name}" from Favorites?`,
     subtitle: (m.stored ? "Fluxer deletes its copy of the file, which can't be undone." : "It is removed from your Fluxer favorites.")
-        + (isGifCopy(m.id) ? " This is the copy one of your favorite GIFs uses on Fluxer, where that favorite will stop working." : ""),
+        + (isGifCopy(m.id) ? " This is the copy of one of your favorite GIFs on Discord, which stops being a favorite there too." : ""),
     confirmText: "Remove",
     variant: "critical",
     onConfirm: () => remove(m)

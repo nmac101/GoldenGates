@@ -588,6 +588,17 @@ export function mirrorGifs(discord: string[], fluxer: string[], last: string[] |
     return [...new Set([...added, ...kept])].filter(keep);
 }
 
+/** A favorite hosted on Discord (by its Discord address) has a copy in Fluxer's saved media. `live`: the copies still there. */
+type Copies = Record<string, { url: string; meme: string; }>;
+
+/** Fluxer's side of the mirroring by Discord addresses: its list of favorite GIFs (`listed`) and the copies it has. */
+export const withCopies = (listed: string[], copies: Copies, live: Set<string>) =>
+    [...new Set([...listed, ...Object.keys(copies).filter(url => live.has(copies[url].meme))])];
+
+/** What Fluxer's list of favorite GIFs is to hold of the mirrored list: everything but the favorites it has a copy of. */
+export const fluxerSide = (all: string[], copies: Copies, live: Set<string>) =>
+    all.filter(url => !(copies[url] && live.has(copies[url].meme))).map(url => copies[url]?.url ?? url);
+
 /**
  * The picker's favorites, Discord's and the Fluxer-only ones, numbered together by the mirrored list (`mirrored`, top
  * first): each platform's own numbers count a different list. What isn't mirrored yet was just added, and goes on top.

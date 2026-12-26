@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -459,4 +459,16 @@ test("a file Fluxer lists twice, as a stored copy and as a favorite GIF of the c
         { id: "4", url: "https://m/attachments/1/3/c.gif", stored: true }
     ];
     assert.deepEqual(withoutTwins(list).map(f => f.id), ["2", "3", "4"]);
+});
+
+test("a favorite with a copy on Fluxer counts as Fluxer's while the copy lives, and stays off Fluxer's list", () => {
+    const copies = { "https://d/a.gif": { url: "https://f/a.gif", meme: "1" }, "https://d/b.gif": { url: "https://f/b.gif", meme: "2" } };
+    const live = new Set(["1"]);
+    // b's copy was deleted on Fluxer: with nothing listed for it, the mirroring takes it for removed there
+    assert.deepEqual(withCopies(["https://klipy.com/x"], copies, live), ["https://klipy.com/x", "https://d/a.gif"]);
+    assert.deepEqual(mirrorGifs(["https://d/a.gif", "https://d/b.gif", "https://klipy.com/x"], withCopies(["https://klipy.com/x"], copies, live),
+        ["https://d/a.gif", "https://d/b.gif", "https://klipy.com/x"]), ["https://d/a.gif", "https://klipy.com/x"]);
+    // a list entry from before copies were kept off the list still counts, and is counted once
+    assert.deepEqual(withCopies(["https://d/a.gif", "https://d/b.gif"], copies, live), ["https://d/a.gif", "https://d/b.gif"]);
+    assert.deepEqual(fluxerSide(["https://d/a.gif", "https://d/b.gif", "https://klipy.com/x"], copies, live), ["https://f/b.gif", "https://klipy.com/x"]);
 });
