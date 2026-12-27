@@ -261,6 +261,10 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
     let peers: Record<number, ReturnType<typeof peer>> = {};
     let channel: RTCDataChannel | undefined;
     let mic: MediaStreamTrack | undefined;
+    // What is sent as the microphone: the microphone itself, with the soundboard's sounds mixed in
+    let audio: AudioContext | undefined;
+    let mix: MediaStreamAudioDestinationNode | undefined;
+    let playing = 0; // the sounds being sent now
     let unlisten = () => { };
     let micId = "";
     // The video sent: the camera and the screen share
@@ -288,6 +292,7 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
         }
         unlisten();
         mic?.stop();
+        audio?.close();
         sent.camera?.track.stop();
         sent.screen?.track.stop();
         for (const audio of audios) audio.srcObject = null;
@@ -371,6 +376,9 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             send([[4, [[1, cid], ...fields, [14, key && o.encrypt ? 1 : 0]]]]); // encryption 1: GCM
         });
     }
+
+    /** Tells the server whether to pass on our audio: while muted only a sound is, as the microphone is off by itself */
+    const tellMute = () => micId && send([[5, [[1, micId], [2, mute && !playing]]]]);
 
     /** Tells the others which video codecs can be decoded here */
     function tellCodecs() {
@@ -478,9 +486,14 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             // Our own speaking is told from here: the server's reports of it come late
             const self = participants.get(ownId);
             if (self) unlisten = listen(mic, speaking => o.onSpeaking(self, speaking));
-            micId = await announce(mic.id, [[2, "microphone"], [6, mute], [8, MICROPHONE]]);
+            audio = new AudioContext();
+            mix = audio.createMediaStreamDestination();
+            audio.createMediaStreamSource(stream).connect(mix);
+            const [track] = mix.stream.getAudioTracks();
+            micId = await announce(track.id, [[2, "microphone"], [6, mute], [8, MICROPHONE]]);
             if (closed) return;
-            const { sender } = peers[PUBLISHER].pc.addTransceiver(mic, { direction: "sendonly" });
+            tellMute(); // it may have changed since it was announced
+            const { sender } = peers[PUBLISHER].pc.addTransceiver(track, { direction: "sendonly" });
             encryptSent(sender);
             await negotiate();
         }).catch(e => fail(`the microphone can't be used (${e?.message ?? e})`));
@@ -579,7 +592,23 @@ export function connectVoice(ws: WebSocket, o: VoiceOptions) {
             if (muted === mute) return;
             mute = muted;
             if (mic) mic.enabled = !muted;
-            if (micId) send([[5, [[1, micId], [2, muted]]]]);
+            tellMute();
+        },
+        /** Plays a sound file to the others, also while muted */
+        async play(file: ArrayBuffer, volume: number) {
+            if (!audio || !mix || !micId) throw new Error("the call isn't connected");
+            const source = new AudioBufferSourceNode(audio, { buffer: await audio.decodeAudioData(file) });
+            if (closed) return;
+            source.connect(new GainNode(audio, { gain: volume })).connect(mix);
+            playing++;
+            tellMute();
+            // what is still on its way is let out before the server mutes again
+            source.onended = () => setTimeout(() => {
+                playing--;
+                tellMute();
+            }, HOLD);
+            // the server takes a moment to unmute, which would cut the start off
+            source.start(mute ? audio.currentTime + HOLD / 1000 : 0);
         },
         setDeaf(deafened: boolean) {
             if (deafened === deaf) return;

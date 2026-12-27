@@ -13,7 +13,7 @@ import { Logger } from "@utils/Logger";
 import { PluginNative } from "@utils/types";
 import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
-import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
+import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, SoundboardStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
 import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
@@ -677,6 +677,21 @@ async function sendCamera(mine: Call) {
         // Discord's client tells the gateway, which comes back to voiceToFluxer
         FluxDispatcher.dispatch({ type: "MEDIA_ENGINE_SET_VIDEO_ENABLED", enabled: false } as any);
     }
+}
+
+// Fluxer's own soundboard is off on fluxer.com and wouldn't know Discord's sounds, so a sound goes out with the microphone
+// shortcut: sounds played with Fluxer's own soundboard aren't heard or listed; add its API if an instance turns it on
+
+/** Whether this session is in a Fluxer call, where Discord's voice engine plays nothing and Nitro has no say in sounds */
+export const inFluxerCall = () => !!call;
+
+/** Plays one of Discord's soundboard sounds to the others in the Fluxer call. Discord's client plays it here. */
+async function sendSound(channelId: string, soundId: string) {
+    const voice = call?.channelId === channelId && call.voice;
+    if (!voice) throw new Error("the call isn't connected");
+    const res = await fetch(`https://${window.GLOBAL_ENV.CDN_HOST}/soundboard-sounds/${soundId}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await voice.play(await res.arrayBuffer(), SoundboardStore.getSoundById(soundId)?.volume ?? 1);
 }
 
 function connectionKnown(id: string) {
@@ -1913,6 +1928,12 @@ function patchDiscord() {
                 const { guild_id, ...query } = r.query;
                 req = r = { ...r, query };
             }
+            const soundIn = method === "post" && typeof r.url === "string" && r.url.match(/^\/channels\/(\d+)\/send-soundboard-sound$/)?.[1];
+            if (soundIn && ids.has(soundIn)) {
+                return sendSound(soundIn, r.body.sound_id)
+                    .catch(e => notify(`Could not play the sound: ${e?.message ?? e}`))
+                    .then(() => settle(r, callback, { ok: true, status: 204, headers: {}, body: null, text: "" }));
+            }
             const discordOnly = typeof r.url === "string" && leaksJson([r.url, r.query])
                 && DISCORD_ONLY.find(([m, route]) => m === method && route.test(r.url.split("?")[0]));
             if (discordOnly) return Promise.resolve().then(() => settle(r, callback, { ok: true, status: 200, headers: {}, body: structuredClone(discordOnly[2]), text: "" }));
@@ -1949,6 +1970,11 @@ function patchDiscord() {
             if (Object.keys(theirs).length && !leaksJson(theirs)) original.call(this, op, { subscriptions: theirs });
         } else if (op === 14 && guilds.has(d.guild_id)) { // Lazy Request, the older form of the above
             sendFluxer(14, toFluxer({ subscriptions: { [d.guild_id]: subscription(d) } }));
+        } else if (op === 31) { // Request Soundboard Sounds
+            // Discord's client waits for the sounds of every server it asks for: the Fluxer ones have none
+            const [mine, theirs] = [true, false].map(fluxer => d.guild_ids.filter((id: string) => ids.has(id) === fluxer));
+            dispatch("SOUNDBOARD_SOUNDS_RECEIVED", { updates: mine.map((guildId: string) => ({ guildId, sounds: [] })) });
+            if (theirs.length) original.call(this, op, { guild_ids: theirs });
         } else if (op === 28 && guilds.has(d.guild_id)) { // Request Forum Unreads, the same on both sides
             sendFluxer(28, toFluxer(d));
         } else if (op === 8 && [d.guild_id].flat().every((id: string) => guilds.has(id))) { // Request Guild Members
@@ -1982,6 +2008,13 @@ function patchDiscord() {
         return this.id === UserStore.getCurrentUser()?.id && fluxerSelf && inFluxer(guildId) && !this.guildMemberAvatars?.[guildId!]
             ? fluxerSelfAvatar(size, animate)
             : original.apply(this, arguments);
+    });
+
+    // A sound goes out with your microphone, so in a Fluxer channel who may speak may use the soundboard. Fluxer has its
+    // soundboard off, and nobody was given Discord's permissions for it.
+    patch(PermissionStore, "can", original => function (this: any, permission: bigint, context: any, ...rest: any[]) {
+        const sound = permission === PermissionsBits.USE_SOUNDBOARD || permission === PermissionsBits.USE_EXTERNAL_SOUNDS;
+        return original.call(this, sound && ids.has(context?.id) ? PermissionsBits.SPEAK : permission, context, ...rest);
     });
 
     // Your Fluxer account has no presence of its own here, so its profile card shows your status
@@ -2478,6 +2511,9 @@ function linkSettings() {
  */
 export const withPlutonium = (check: (...args: any[]) => boolean) => (...args: any[]) =>
     gateOpen && plutonium && ids.has(SelectedChannelStore.getChannelId()) || check(...args);
+
+/** The same for Discord's soundboard: in a Fluxer call every sound can be played */
+export const withFluxerCall = (check: (...args: any[]) => boolean) => (...args: any[]) => inFluxerCall() || check(...args);
 
 const communityOf = (id: string, kind: "emojis" | "stickers") => {
     for (const [guildId, cache] of guilds) if (cache[kind].some((x: any) => x.id === id)) return guildId;

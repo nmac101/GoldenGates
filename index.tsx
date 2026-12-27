@@ -11,7 +11,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, React, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
 import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
@@ -343,9 +343,22 @@ export default definePlugin({
         {
             // Discord's Nitro checks for emoji and stickers: in a Fluxer chat, Plutonium counts instead
             find: "canUseCustomStickersEverywhere:",
-            replacement: {
+            replacement: [{
                 match: /(canUseAnimatedEmojis:|canUseEmojisEverywhere:|canUseCustomStickersEverywhere:)(\i\.\i)(?=[,}])/g,
                 replace: "$1$self.withPlutonium($2)"
+            }, {
+                // ... and in a Fluxer call every soundboard sound can be played
+                match: /(canUseSoundboardEverywhere:)(\i\.\i)(?=[,}])/,
+                replace: "$1$self.withFluxerCall($2)"
+            }]
+        },
+        {
+            // Soundboard sounds are played by Discord's voice engine, which has no connection in a Fluxer call: there the
+            // window plays them, as it does in a browser
+            find: "reportSoundStartedPlaying:()=>",
+            replacement: {
+                match: /\i\.\i\.supports\(\i\.\i\.SAMPLE_PLAYBACK\)(?=\?await async function\(\i\)\{let\{soundKey:)/,
+                replace: "!$self.inFluxerCall()&&$&"
             }
         },
         {
@@ -563,6 +576,8 @@ export default definePlugin({
 
     leaksJson,
     fluxerVideo,
+    inFluxerCall,
+    withFluxerCall,
     fluxerAuthorResult,
     fluxerAvatarHook,
     displayAuthor,
