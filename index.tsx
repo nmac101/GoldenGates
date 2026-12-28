@@ -9,8 +9,9 @@ import { definePluginSettings } from "@api/Settings";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { LinkIcon } from "@components/Icons";
+import { copyWithToast } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
-import { FluxDispatcher, React, TextInput, Tooltip, UserStore } from "@webpack/common";
+import { FluxDispatcher, Menu, React, TextInput, Tooltip, UserStore } from "@webpack/common";
 
 import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
@@ -80,7 +81,17 @@ export default definePlugin({
     dependencies: ["MemberListDecoratorsAPI", "MessageDecorationsAPI", "NicknameIconsAPI", "MessageEventsAPI"],
     settings,
 
-    contextMenus: { message: messageMenu },
+    contextMenus: {
+        message: messageMenu,
+        // Link channels: the address they open
+        "channel-context": (children, { channel }) => {
+            if (isLinkChannel(channel) && channel.topic) children.unshift(
+                <Menu.MenuGroup>
+                    <Menu.MenuItem id="gg-copy-link" label="Copy Link" icon={LinkIcon} action={() => copyWithToast(channel.topic, "Link copied!")} />
+                </Menu.MenuGroup>
+            );
+        }
+    },
     chatBarButton: favoritesButton,
 
     patches: [
