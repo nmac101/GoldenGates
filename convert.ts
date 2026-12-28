@@ -74,7 +74,12 @@ const attachment = (a: any) => {
     const ext = String(a?.filename ?? "").match(/\.[^.]+$/)?.[0];
     return ext && typeof a.title === "string" && a.title.toLowerCase().endsWith(ext.toLowerCase()) ? { ...a, title: a.title.slice(0, -ext.length) } : a;
 };
-const embed = (e: any) => ({ ...unscanned(e), ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }) });
+// Fluxer sizes some YouTube players 4:3 over a 16:9 thumbnail, which leaves an empty strip below it; Discord gives both one size
+const player = ({ video, thumbnail: t }: any) =>
+    t?.width && t.height && /^https:\/\/www\.youtube(-nocookie)?\.com\/embed\//.test(video.url) ? { ...video, width: t.width, height: t.height } : video;
+const embed = (e: any) => ({
+    ...unscanned(e), ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }), ...(e?.video && { video: player(e) })
+});
 
 export const message = (m: any): any => m && {
     components: [], mentions: [], mention_roles: [], attachments: [], embeds: [], ...m,

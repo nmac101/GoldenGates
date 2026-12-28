@@ -28,6 +28,16 @@ const varint = n => {
 };
 const fixed64 = n => String.fromCharCode(...Array.from({ length: 8 }, (_, i) => Number(BigInt(n) >> BigInt(8 * i) & 255n)));
 
+test("a YouTube player takes its thumbnail's size, other videos keep theirs", () => {
+    const thumbnail = { width: 1280, height: 720 }, size = { width: 480, height: 360 };
+    const [m] = shape([{ id: "5", author: { id: "2" }, attachments: [], embeds: [
+        { thumbnail, video: { url: "https://www.youtube.com/embed/a", ...size } },
+        { thumbnail, video: { url: "https://example.com/a.mp4", ...size } },
+        { video: { url: "https://www.youtube.com/embed/a", ...size } }
+    ] }]);
+    assert.deepEqual(m.embeds.map(e => e.video.width + "x" + e.video.height), ["1280x720", "480x360", "480x360"]);
+});
+
 test("fix swaps the Fluxer account for the Discord one and records every Fluxer ID", () => {
     const out = fix({
         id: "400000000000000004", channel_id: "500000000000000005", nonce: "600000000000000006",
