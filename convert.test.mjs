@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -169,7 +169,7 @@ test("guild builds the GUILD_CREATE Discord's client expects", () => {
         roles: [{ id: "1", name: "@everyone", color: 0, permissions: "0" }],
         emojis: [{ id: "5", name: "wave" }],
         stickers: [{ id: "6", name: "hi", animated: true, tags: ["wave", "hello"] }],
-        channels: [{ id: "7", type: 0, name: "general" }, { id: "8", type: 998, name: "link" }],
+        channels: [{ id: "7", type: 0, name: "general" }, { id: "8", type: 998, name: "link", url: "https://example.com/" }, { id: "10", type: 999 }],
         members: [{ user: { id: "2" }, roles: [] }],
         threads: [{ id: "9", type: 11, parent_id: "7", name: "a thread" }]
     });
@@ -177,10 +177,19 @@ test("guild builds the GUILD_CREATE Discord's client expects", () => {
     assert.equal(g.properties.name, "Fluxer HQ");
     assert.deepEqual(g.properties.features, ["ROLE_ICONS"]);
     assert.equal(g.data_mode, "full");
-    assert.deepEqual(g.channels.map(c => c.id), ["7"]);
+    assert.deepEqual(g.channels.map(c => c.id), ["7", "8"]);
+    assert.deepEqual([g.channels[1].type, g.channels[1].topic], [6, "https://example.com/"]);
     assert.deepEqual(g.roles[0].colors, { primary_color: 0, secondary_color: null, tertiary_color: null });
     assert.deepEqual([g.stickers[0].guild_id, g.stickers[0].format_type, g.stickers[0].tags], ["1", 4, "wave,hello"]);
     assert.equal(g.members[0].pending, false);
+});
+
+test("linkChannelBody puts a link channel's address where Fluxer has it", () => {
+    assert.deepEqual(linkChannelBody({ type: 6, name: "docs", parent_id: "1", sku_id: "https://a.b/", branch_id: null }),
+        { type: 998, name: "docs", parent_id: "1", url: "https://a.b/" });
+    assert.deepEqual(linkChannelBody({ name: "docs", topic: "https://c.d/" }), { type: 998, name: "docs", url: "https://c.d/" });
+    // an edit that leaves the address alone doesn't name one
+    assert.equal(JSON.stringify(linkChannelBody({ name: "docs", topic: undefined })), '{"name":"docs","type":998}');
 });
 
 test("member list IDs and subscriptions follow Discord's rules", () => {

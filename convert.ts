@@ -200,8 +200,15 @@ const GUILD_DEFAULTS = {
     incidents_data: null, latest_onboarding_question_id: null
 };
 
-// 998 is a link channel and 999 the personal notes channel; Discord has neither
-const isShown = (c: any) => c.type !== 998 && c.type !== 999;
+// 999 is the personal notes channel, which Discord has no type for
+const isShown = (c: any) => c.type !== 999;
+
+// Fluxer's link channel (998) goes in as Discord's store channel, a type Discord no longer has servers use: it has a row
+// and settings but no messages. Its address is kept as the topic, a field that Discord's channel records hold on to.
+export const STORE_CHANNEL = 6;
+const linkChannel = (c: any) => c.type === 998 ? { ...c, type: STORE_CHANNEL, topic: c.url } : c;
+/** What Discord sends to create a link channel (the address is in the SKU's place) or to edit one, as Fluxer wants it */
+export const linkChannelBody = ({ topic, sku_id, branch_id, ...body }: any) => ({ ...body, type: 998, url: sku_id ?? topic });
 
 export const role = (r: any) => ({
     managed: false, flags: 0, tags: {}, colors: { primary_color: r.color ?? 0, secondary_color: null, tertiary_color: null }, ...r
@@ -214,7 +221,7 @@ export const sticker = (s: any, guildId: string) => ({
     tags: Array.isArray(s.tags) ? s.tags.join(",") : s.tags ?? ""
 });
 export const member = (m: any) => m && { flags: 0, pending: false, ...m };
-export const guildChannel = (c: any) => isShown(c) ? { flags: 0, ...c } : null;
+export const guildChannel = (c: any) => isShown(c) ? { flags: 0, ...linkChannel(c) } : null;
 
 /**
  * Discord's channel reorder (absolute positions) as Fluxer's, which applies entries one by one and reads `position` as

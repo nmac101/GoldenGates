@@ -8,10 +8,11 @@ import { addMessagePreEditListener, addMessagePreSendListener, removeMessagePreE
 import { definePluginSettings } from "@api/Settings";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
+import { LinkIcon } from "@components/Icons";
 import definePlugin, { OptionType } from "@utils/types";
-import { FluxDispatcher, React, Tooltip, UserStore } from "@webpack/common";
+import { FluxDispatcher, React, TextInput, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, openFluxerLink, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
 import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
@@ -341,6 +342,87 @@ export default definePlugin({
             }
         },
         {
+            // Link channels (Discord's store channels, see convert.ts): going to one opens its address
+            find: "transitionTo - Transitioning to",
+            replacement: {
+                match: /(function \i\((\i),\i\)\{let \i;if\()(?=\i\(\2,"assign"\)\)return;)/,
+                replace: "$1$self.openLinkChannel($2)||"
+            }
+        },
+        {
+            // ... so none is the channel a server opens on
+            find: "getFirstChannelOfType(",
+            replacement: {
+                match: /(getFirstChannelOfType\(\i,(\i),\i\)\{let \i=this\.getChannels\(\i\)\[\i\]\.find\()\2\)/,
+                replace: "$1c=>!$self.isLinkChannel(c.channel)&&$2(c))"
+            }
+        },
+        {
+            // ... or one that the next/previous channel shortcuts stop at
+            find: /\{withVoiceChannels:\i,withCurrentVoiceChannel:\i\}=arguments/,
+            replacement: {
+                match: /(\.forEachShownChannel\((\i)=>\{)(?=\(\(0,\i\.\i\)\(\2\.type\))/,
+                replace: "$1!$self.isLinkChannel($2)&&"
+            }
+        },
+        {
+            // ... nor can one be invited to
+            find: /CREATE_INSTANT_INVITE,\i\)\|\|null!=\i&&null!=\i\.vanityURLCode/,
+            replacement: {
+                match: /(?<=K:function\(\i,\i,(\i),\i\)\{)(?=let \i=\1\?\?)/,
+                replace: "if($self.isLinkChannel($1))return!1;"
+            }
+        },
+        {
+            // (its menu has an item for those who can't invite, too)
+            find: /source:\i,guild:\i,channel:\i,stageInstance:\i\}=/,
+            replacement: {
+                match: /(,channel:(\i),stageInstance:\i\}=.+?return )(?=\i\?\i:\i\}\})/,
+                replace: "$1$self.isLinkChannel($2)?null:"
+            }
+        },
+        {
+            // ... their icon and its tooltip
+            find: /AnnouncementsSpoilerIcon;if\(/,
+            replacement: [{
+                match: /(?<=\.GUILD_STORE:return )\i\.TagIcon/g,
+                replace: "$self.LinkIcon"
+            }, {
+                match: /(?<=\.GUILD_STORE:return )\i\.intl\.string\(\i\.\i\.\i\)/,
+                replace: '"Link"'
+            }]
+        },
+        {
+            // ... what a screen reader calls one
+            find: /\.GUILD_STORE:\i=\i\.t/,
+            replacement: {
+                match: /(\i)=\[\i\.intl\.formatToPlainString\(\i,\{channelName:(\i),mentionCount:.{0,300}?\.GUILD_STORE:/,
+                replace: "$&$1=`${$2}, link channel`;break;"
+            }
+        },
+        {
+            // ... creating one: Discord's dialog has the type, with a game's SKU to pick, whose place the address takes
+            find: "renderStoreOptions(){",
+            replacement: [{
+                match: /\i&&(\i\.push\(\{leadingIcon:)\i\.TagIcon,name:[^,]+(,value:\i\.\i\.GUILD_STORE,desc:)[^}]+\}\)/,
+                replace: '$self.inFluxer(this?.props?.guildId)&&$1$self.LinkIcon,name:"Link"$2"Opens a website or another place on Fluxer"})||$&'
+            }, {
+                match: /(?<=\.GUILD_STORE:return )\i\.TagIcon/,
+                replace: "$self.LinkIcon"
+            }, {
+                match: /renderStoreOptions\(\)\{/,
+                replace: "$&if($self.inFluxer(this.getGuildId()))return $self.linkUrlField(this.state.skuId,v=>this.handleSKUChange(v||null),this.state.errors.url);"
+            }]
+        },
+        {
+            // ... and editing one: the address, where other channels have their topic
+            find: "getChannelTopicTextAreaChannel(",
+            replacement: {
+                match: /(renderChannelInfo\((\i),\i\)\{let \i,\i,\{canManageChannels:(\i),.{0,900}?,\i=)(?=\i\.\i\.has\(\2\.type\)\?\(0,\i\.jsx\)\(\i\.\i,\{label:\i\?)/,
+                replace: '$1$self.isLinkChannel($2)?$self.linkUrlField($2.topic,v=>this.handleChangeTopic(v),this.getError("url"),!$3):'
+            }
+        },
+        {
             // Discord's Nitro checks for emoji and stickers: in a Fluxer chat, Plutonium counts instead
             find: "canUseCustomStickersEverywhere:",
             replacement: [{
@@ -603,6 +685,11 @@ export default definePlugin({
     openFluxerLink,
     matchMessageLink,
     channelLink,
+    isLinkChannel,
+    openLinkChannel,
+    LinkIcon,
+    linkUrlField: (value: string | null, onChange: (value: string) => void, error?: string, disabled?: boolean) =>
+        <TextInput label="URL" type="url" placeholder="https://example.com" value={value ?? ""} onChange={onChange} error={error} disabled={disabled} />,
     withPlutonium,
     sendGifAcross,
     useGifs: () => React.useSyncExternalStore(subscribeGifs, gifSnapshot),

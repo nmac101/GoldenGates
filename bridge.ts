@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, SoundboardStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, subscription } from "./convert";
+import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -24,6 +24,9 @@ const Native = VencordNative.pluginHelpers.GoldenGates as PluginNative<typeof im
 const logger = new Logger("GoldenGates");
 const createChannelRecord = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const GatewayConnectionStore = findStoreLazy("GatewayConnectionStore");
+const GuildNSFWAgreeStore = findStoreLazy("GuildNSFWAgreeStore");
+// Discord's link click: asks before opening a site you don't trust, and opens Fluxer links here (see openFluxerLink)
+const clickLink: (link: { href: string; }, event?: MouseEvent) => void = findByCodeLazy("trackAnnouncementMessageLinkClicked({");
 const ApplicationStreamingStore = findStoreLazy("ApplicationStreamingStore");
 
 const channels = new Map<string, any>();
@@ -1570,6 +1573,32 @@ export function openFluxerLink(href: string, event?: MouseEvent) {
     return true;
 }
 
+/** Whether it is a Fluxer link channel (convert.ts brings them in as store channels) */
+export const isLinkChannel = (c?: any) => c?.type === STORE_CHANNEL && ids.has(c.id);
+
+const openingLinks = new Set<string>();
+
+/** Going to a channel's page: true when it was a link channel, whose address is opened instead */
+export function openLinkChannel(path: unknown) {
+    const id = typeof path === "string" && path.match(/^\/channels\/\d+\/(\d+)/)?.[1];
+    const channel = id ? ChannelStore.getChannel(id) as any : null;
+    if (!isLinkChannel(channel)) return false;
+    // link channels can lead to each other, in a circle too
+    if (!channel.topic || openingLinks.has(channel.id)) return true;
+    const open = () => {
+        openingLinks.add(channel.id);
+        try {
+            clickLink({ href: channel.topic });
+        } finally {
+            openingLinks.delete(channel.id);
+        }
+    };
+    if (channel.nsfw && !GuildNSFWAgreeStore.didAgree(channel.guild_id)) {
+        Alerts.show({ title: "Age-restricted link", body: "This link may lead to content for adults only.", confirmText: "Continue", cancelText: "Cancel", onConfirm: open });
+    } else open();
+    return true;
+}
+
 // a bot's application icon is its avatar, which Fluxer keeps with the bot user
 const appIcons = new Map<string, { userId: string; avatar: string | null; }>();
 
@@ -1735,6 +1764,10 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     if (body?.message_reference?.guild_id === null) body = { ...body, message_reference: { ...body.message_reference, guild_id: undefined } };
     const reorder = method === "patch" && Array.isArray(body) && path.match(/^\/guilds\/(\d+)\/channels$/)?.[1];
     if (reorder) body = channelMoves(Object.values(ChannelStore.getMutableGuildChannelsForGuild(reorder)) as any[], body);
+    const createsChannel = method === "post" && /^\/guilds\/\d+\/channels$/.test(path);
+    if (createsChannel ? body?.type === STORE_CHANNEL : method === "patch" && isLinkChannel(ChannelStore.getChannel(path.match(/^\/channels\/(\d+)$/)?.[1]!))) {
+        body = linkChannelBody(body);
+    }
     if (path === "/users/@me/relationships") body = { username: body.username, discriminator: body.discriminator };
     // Discord sends and accepts a friend request with PUT, which on Fluxer only accepts one (and blocks). POST does both.
     const befriend = method === "put" && /^\/users\/@me\/relationships\/\d+$/.test(path) && body?.type !== 2;
@@ -1837,6 +1870,8 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     if (res.status === 204 && path.endsWith("/ack")) Object.assign(res, { status: 200, body: { token: null } });
     // Kept until the send worked, so that a retry still has its files
     if (res.ok) for (const key of sent) uploads.delete(key);
+    // Discord's create channel dialog only closes on 201, and Fluxer answers 200
+    if (res.ok && createsChannel) res.status = 201;
     // A DM that was just opened: later requests for it must come here too
     if (res.ok && path === "/users/@me/channels" && res.body?.id) setChannel(res.body);
 
