@@ -145,33 +145,65 @@ export const shape = (b: any): any =>
                 : b?.user_profile ? { ...b, badges: [], mutual_guilds: b.mutual_guilds ?? [], connected_accounts: b.connected_accounts ?? [], user: { ...b.user, bio: b.user_profile.bio } }
                     : b;
 
+// Fluxer has no activities, only a custom status of up to 128 characters. GoldenGates writes yours after your own text:
+// "brb · Playing osu! — details · state". An invisible word joiner before each part tells other GoldenGates users that it
+// is an activity, and where its parts are.
+const MARK = "\u2060";
+const VERBS: Record<number, string> = { 0: "Playing", 1: "Streaming", 2: "Listening to", 3: "Watching", 5: "Competing in" };
+// Discord hides an activity that isn't marked as classified
+const classified = { loaded: true, data: null };
+
+/** Discord's application of a game, for its artwork. Set by bridge.ts, as this file knows nothing of Discord. */
+export const games: { idOf: (name: string) => string | undefined; } = { idOf: () => undefined };
+
+function activityText(a: any) {
+    const part = (prefix: string, v?: string | null) => v?.trim() ? MARK + prefix + v.replace(/[\s\u2060]+/g, " ").trim() : "";
+    return part(`${VERBS[a.type]} `, a.name) + part(" — ", a.details) + part(" · ", a.state);
+}
+
+/** A custom status text apart: what the person wrote, and the activity their GoldenGates put after it */
+export function splitStatus(text = "") {
+    const [own, head = "", ...parts] = text.split(MARK);
+    const verb = Object.entries(VERBS).find(([, v]) => head.startsWith(`${v} `));
+    if (!verb) return { text };
+    const after = (prefix: string) => parts.find(p => p.startsWith(prefix))?.slice(prefix.length);
+    const name = head.slice(verb[1].length + 1);
+    return {
+        text: own.replace(/ · $/, ""),
+        activity: {
+            type: Number(verb[0]), name, application_id: games.idOf(name), id: "goldengates", // no created_at, which Discord would count playing time from
+            details: after(" — "), state: after(" · "), content_classification: classified
+        }
+    };
+}
+
 /** A presence the way Discord's gateway sends it. Fluxer's custom status object becomes a type 4 activity. */
 export function rawPresence(p: any) {
     const status = p.status ?? "offline";
     const cs = p.custom_status;
+    const { text, activity } = splitStatus(cs?.text ?? undefined);
     const { custom_status, mobile, ...rest } = p;
     return {
         ...rest,
         status,
         client_status: status === "offline" ? {} : { [mobile ? "mobile" : "desktop"]: status },
-        activities: cs?.text || cs?.emoji_id || cs?.emoji_name ? [{
-            // Discord hides an activity that isn't marked as classified
-            type: 4, name: "Custom Status", id: "custom", created_at: Date.now(), state: cs.text ?? undefined, content_classification: { loaded: true, data: null },
+        activities: [...text || cs?.emoji_id || cs?.emoji_name ? [{
+            type: 4, name: "Custom Status", id: "custom", created_at: Date.now(), state: text || undefined, content_classification: classified,
             ...((cs.emoji_id || cs.emoji_name) && { emoji: { id: cs.emoji_id ?? null, name: cs.emoji_name ?? null, animated: !!cs.emoji_animated } })
-        }] : [],
+        }] : [], ...activity ? [activity] : []],
         // Discord picks a user's newest presence by this
         processed_at_timestamp: Date.now()
     };
 }
 
 /**
- * Your Discord presence as a Fluxer Presence Update. Fluxer has no activities, only a custom status, so a game you play
- * joins its text.
+ * Your Discord presence as a Fluxer Presence Update, with what you're doing in the text of the custom status.
  */
 export function fluxerPresence(status: string, activities: any[]) {
     const custom = activities.find(a => a.type === 4);
-    const game = activities.find(a => a.type === 0); // Playing
-    const text = [custom?.state, game?.name && `Playing ${game.name}`].filter(Boolean).join(" · ").slice(0, 128);
+    const activity = activities.find(a => a.type === 0) ?? activities.find(a => a.type in VERBS); // a game first
+    const text = [custom?.state, activity && activityText(activity)].filter(Boolean).join(" · ").slice(0, 128)
+        .replace(/[\ud800-\udbff]$/, ""); // not half an emoji
     // a Discord emoji ID means nothing on Fluxer, so only a Unicode emoji goes
     const emoji = custom?.emoji && !custom.emoji.id ? custom.emoji.name : null;
     return {

@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, splitStatus, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -147,11 +147,26 @@ test("channelMoves turns Discord's positions into the neighbour each moved chann
 test("fluxerPresence puts the game into the custom status and drops Discord emoji IDs", () => {
     const custom = { type: 4, state: "brb", emoji: { name: "🍕", id: null } };
     assert.deepEqual(fluxerPresence("dnd", [custom, { type: 0, name: "Minecraft" }]),
-        { status: "dnd", afk: false, custom_status: { text: "brb · Playing Minecraft", emoji_name: "🍕" } });
-    assert.deepEqual(fluxerPresence("idle", [{ type: 0, name: "Minecraft" }]).custom_status, { text: "Playing Minecraft" });
+        { status: "dnd", afk: false, custom_status: { text: "brb · \u2060Playing Minecraft", emoji_name: "🍕" } });
+    assert.deepEqual(fluxerPresence("idle", [{ type: 0, name: "Minecraft" }]).custom_status, { text: "\u2060Playing Minecraft" });
     assert.deepEqual(fluxerPresence("online", [{ type: 4, emoji: { name: "pepe", id: "123" } }]).custom_status, null);
     assert.equal(fluxerPresence("unknown", []).status, "online");
     assert.equal(fluxerPresence("online", [{ type: 0, name: "x".repeat(200) }]).custom_status.text.length, 128);
+});
+
+test("an activity survives the way through a Fluxer custom status", () => {
+    const send = (...activities) => presence({ user: { id: FRIEND }, status: "online", custom_status: fluxerPresence("online", activities).custom_status }).activities
+        .map(({ type, name, details, state }) => ({ type, name, details, state }));
+    const custom = { type: 4, name: "Custom Status", details: undefined, state: "a · b — c" };
+    const song = { type: 2, name: "Spotify", details: "One — Two · Three", state: "Artist" };
+    const game = { type: 0, name: "osu!", details: undefined, state: "Idle" };
+    assert.deepEqual(send(custom, song), [custom, song]);
+    assert.deepEqual(send(song, game), [game]);
+    // cut at 128 characters, never inside an emoji
+    const long = send({ ...game, state: "x" + "🍕".repeat(100) })[0];
+    assert.ok(long.state.isWellFormed() && long.name === "osu!");
+    // what somebody typed stays their text
+    assert.deepEqual(splitStatus("Playing with my cat"), { text: "Playing with my cat" });
 });
 
 test("presence turns a custom status into a type 4 activity", () => {

@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, SoundboardStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
+import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, games, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -28,6 +28,9 @@ const GuildNSFWAgreeStore = findStoreLazy("GuildNSFWAgreeStore");
 // Discord's link click: asks before opening a site you don't trust, and opens Fluxer links here (see openFluxerLink)
 const clickLink: (link: { href: string; }, event?: MouseEvent) => void = findByCodeLazy("trackAnnouncementMessageLinkClicked({");
 const ApplicationStreamingStore = findStoreLazy("ApplicationStreamingStore");
+
+const GameStore = findStoreLazy("GameStore");
+games.idOf = name => GameStore.searchGamesByName(name)[0];
 
 const channels = new Map<string, any>();
 const relationships = new Map<string, any>();
@@ -1204,12 +1207,21 @@ let retry: ReturnType<typeof setTimeout>;
 let seq: number | null = null;
 let sessionId: string | null = null;
 let sentPresence = "";
+let presencePause: ReturnType<typeof setTimeout> | undefined;
 
 /** Your Discord status, custom status and game, on Fluxer too */
 function mirrorPresence() {
-    if (!gateOpen) return;
-    const p = JSON.stringify(fluxerPresence(SelfPresenceStore.getStatus(), SelfPresenceStore.getActivities()));
-    if (p !== sentPresence && sendFluxer(3, JSON.parse(p))) sentPresence = p;
+    if (!gateOpen || presencePause || ws?.readyState !== WebSocket.OPEN) return;
+    const p = fluxerPresence(SelfPresenceStore.getStatus(), SelfPresenceStore.getActivities());
+    const text = JSON.stringify(p);
+    if (text === sentPresence) return;
+    sendFluxer(3, p);
+    sentPresence = text;
+    // Fluxer drops what goes over 5 in 20 seconds; what changes meanwhile goes out after the pause
+    presencePause = setTimeout(() => {
+        presencePause = undefined;
+        mirrorPresence();
+    }, 5000);
 }
 
 function closeFluxer() {
@@ -1420,13 +1432,17 @@ const selfMemberProfile = (u: any) => ({
     theme_colors: u.accent_color != null ? [u.accent_color, u.accent_color] : null
 });
 
-/** The tabs of a full profile. A Fluxer profile has none of Discord's board, activity and wishlist. */
+/**
+ * The tabs of a full profile. A Fluxer profile has none of Discord's board, activity and wishlist, except for the activity
+ * of another GoldenGates user.
+ */
 const DISCORD_ONLY_TABS = ["WIDGETS", "ACTIVITY", "WISHLIST"];
 export function fluxerProfileTabs(tabs: any[], userId?: string, guildId?: string | null) {
     if (!gateOpen || !ids.has(userId!) && !(fluxerSelf && guildId === selfId)) return tabs;
     // your own Fluxer account has nothing in common with you either
     const own = userId === selfId;
-    return tabs.filter(t => !DISCORD_ONLY_TABS.includes(t.section) && !(own && /^MUTUAL/.test(t.section)));
+    const active = !!userId && PresenceStore.getActivities(userId).some((a: any) => a.type !== 4);
+    return tabs.filter(t => (!DISCORD_ONLY_TABS.includes(t.section) || active && t.section === "ACTIVITY") && !(own && /^MUTUAL/.test(t.section)));
 }
 
 async function selfRequest(method: string, body?: string) {
