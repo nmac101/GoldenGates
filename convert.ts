@@ -639,6 +639,21 @@ export const fluxerSide = (all: string[], copies: Copies, live: Set<string>) =>
     all.filter(url => !(copies[url] && live.has(copies[url].meme))).map(url => copies[url]?.url ?? url);
 
 /**
+ * A Tenor favorite as Fluxer's own client adds one, a provider item. Fluxer can't read the favorite it makes of a list
+ * entry that is a Tenor page, and shows that one as a missing file.
+ */
+export function tenorFavorite(url: string, g: Pick<FavoriteGif, "format" | "src" | "width" | "height">) {
+    let slug: string | undefined;
+    try {
+        slug = /^https:\/\/(?:www\.)?tenor\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?view\/([^/?#]+)/i.exec(url)?.[1];
+        slug &&= decodeURIComponent(slug);
+    } catch { return; }
+    if (!slug) return;
+    const content_type = g.format === 2 ? (/\.mp4(\?|$)/i.test(g.src) ? "video/mp4" : "video/webm") : "image/gif";
+    return { source: { type: "provider", provider: "tenor", slug: `view/${slug}`, url }, preview: { width: g.width, height: g.height, content_type, proxy_url: g.src } };
+}
+
+/**
  * The picker's favorites, Discord's and the Fluxer-only ones, numbered together by the mirrored list (`mirrored`, top
  * first): each platform's own numbers count a different list. What isn't mirrored yet was just added, and goes on top.
  */

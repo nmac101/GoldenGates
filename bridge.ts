@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, SoundboardStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { withoutTwins, withCopies, fluxerSide, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, games, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
+import { withoutTwins, withCopies, fluxerSide, tenorFavorite, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, games, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -2321,6 +2321,13 @@ async function syncGifs() {
         // The list of this mirroring is only kept once Fluxer has it: it says what Fluxer had
         const next = { ...stored, gifs: all, hosted };
         const byFluxerUrl = Object.fromEntries(all.map(url => [toFluxerUrl(url), forFluxer[url]]));
+        // A new Tenor favorite goes as Fluxer's client adds one; Fluxer then lists it itself. Of the list entry alone it makes a missing file
+        for (const url of onFluxer) {
+            const body = !(url in fluxerGifs) && byFluxerUrl[url] && tenorFavorite(url, byFluxerUrl[url]!);
+            if (!body) continue;
+            const made = await Native.request(token, "POST", "/users/@me/favorites", JSON.stringify(body));
+            if (made.status >= 300) logger.warn(`Could not add a Tenor favorite to Fluxer as one (HTTP ${made.status}), it goes as a link: ${made.text.slice(0, 200)}`);
+        }
         await editPrefs(bytes => setField(setFavoriteGifs(bytes, onFluxer, byFluxerUrl), PREFS_FIELD, new TextEncoder().encode(JSON.stringify(next))));
         stored.gifs = all;
         stored.hosted = hosted;

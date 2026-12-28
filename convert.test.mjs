@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, splitStatus, withoutTwins, withCopies, fluxerSide, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, splitStatus, withoutTwins, withCopies, fluxerSide, tenorFavorite, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -495,4 +495,14 @@ test("a favorite with a copy on Fluxer counts as Fluxer's while the copy lives, 
     // a list entry from before copies were kept off the list still counts, and is counted once
     assert.deepEqual(withCopies(["https://d/a.gif", "https://d/b.gif"], copies, live), ["https://d/a.gif", "https://d/b.gif"]);
     assert.deepEqual(fluxerSide(["https://d/a.gif", "https://d/b.gif", "https://klipy.com/x"], copies, live), ["https://f/b.gif", "https://klipy.com/x"]);
+});
+
+test("a Tenor favorite goes to Fluxer as a provider item, other links don't", () => {
+    const g = { format: 2, src: "https://media.tenor.com/abc/cat.mp4", width: 220, height: 124 };
+    assert.deepEqual(tenorFavorite("https://tenor.com/pt-PT/view/cat-caf%C3%A9-gif-123", g), {
+        source: { type: "provider", provider: "tenor", slug: "view/cat-café-gif-123", url: "https://tenor.com/pt-PT/view/cat-caf%C3%A9-gif-123" },
+        preview: { width: 220, height: 124, content_type: "video/mp4", proxy_url: g.src }
+    });
+    assert.equal(tenorFavorite("https://klipy.com/gifs/cat", g), undefined);
+    assert.equal(tenorFavorite("https://tenor.com/view/%E0%A4%A", g), undefined);
 });
