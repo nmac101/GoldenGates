@@ -12,7 +12,7 @@ import { LinkIcon } from "@components/Icons";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, React, TextInput, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
 import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
@@ -255,6 +255,22 @@ export default definePlugin({
             replacement: {
                 match: /(channel:(\i),.{0,300}?let \i=)(\i\?4e3:2e3)(;if\(\i\.length>\i\)\{if\()/,
                 replace: "$1$self.maxMessageLength($3,$2?.id)$4$self.isFluxerChat($2?.id)||"
+            }
+        },
+        {
+            // The file size limit when files are attached: in a Fluxer chat, Fluxer's
+            find: ".getUserMaxFileSize(",
+            replacement: {
+                match: /function \i\((\i)\)\{(?=let \i=\i\.default\.getCurrentUser\(\),\i=\i\.\i\.getUserMaxFileSize\()/,
+                replace: "$&{let limit=$self.fluxerFileSize($1??void 0);if(limit)return limit}"
+            }
+        },
+        {
+            // ... and when they are uploaded, which may be after another chat was opened
+            find: '"MessageAttachmentUploadTarget"',
+            replacement: {
+                match: /(getMaxFileSize\((\i)\)\{let \i=\i\.\i\.getBasicChannel\(\2\);return)(?=\(0,)/,
+                replace: "$1 $self.fluxerFileSize($2)??"
             }
         },
         {
@@ -679,6 +695,7 @@ export default definePlugin({
     inFluxer,
     isFluxerChat,
     maxMessageLength,
+    fluxerFileSize,
     recipientsFor,
     fluxerInviteCode,
     inviteHostFor,

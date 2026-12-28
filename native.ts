@@ -113,8 +113,10 @@ app.whenReady().then(() => session.defaultSession.setDisplayMediaRequestHandler(
 export async function discover(_: IpcMainInvokeEvent, instance: string) {
     const res = await fetch(new URL("/.well-known/fluxer", instance));
     if (!res.ok) throw new Error(`Fluxer discovery failed: HTTP ${res.status}`);
-    const { endpoints, limits } = await res.json();
+    const { endpoints, limits, features } = await res.json();
     const rule = (id: string) => limits?.rules?.find((r: any) => r.id === id)?.overrides ?? {};
+    // The document leaves out limits that are Fluxer's defaults: 500 MB a file, or 25 MB without Plutonium where that exists
+    const defaultFileSize = Number(rule("default").max_attachment_file_size) || (features?.premium_enabled ? 25 : 500) * 1024 * 1024;
     // `api` is the web app's endpoint and refuses writes that don't come from the web app's origin
     api = String(endpoints.api_public ?? endpoints.api).replace(/\/+$/, "");
     const found = {
@@ -127,7 +129,9 @@ export async function discover(_: IpcMainInvokeEvent, instance: string) {
         groupDmLimit: Number(rule("default").max_group_dm_recipients) || 50,
         // message length without and with Plutonium, else Fluxer's own defaults
         messageLength: Number(rule("default").max_message_length) || 2000,
-        premiumMessageLength: Number(rule("premium").max_message_length || rule("default").max_message_length) || 4000
+        premiumMessageLength: Number(rule("premium").max_message_length || rule("default").max_message_length) || 4000,
+        fileSize: defaultFileSize,
+        premiumFileSize: Number(rule("premium").max_attachment_file_size || rule("default").max_attachment_file_size) || 500 * 1024 * 1024
     };
     for (const url of [found.gateway, found.media, found.staticCdn]) fluxerHosts.add(new URL(url).host);
     mediaHosts.add(new URL(found.media).host).add(new URL(found.staticCdn).host);
@@ -254,4 +258,20 @@ export async function request(
         body: files.length ? form : body
     });
     return { status: res.status, text: await res.text() };
+}
+
+/** Sends a file, or a part of one, to an upload URL Fluxer gave for it. Such a URL takes no token. */
+export async function uploadPart(_: IpcMainInvokeEvent, url: string, type: string, bytes: Uint8Array) {
+    for (let attempt = 1; ; attempt++) {
+        const res = await fetch(url, { method: "PUT", headers: { "content-type": type }, body: bytes as BodyInit }).catch(e => e as Error);
+        if (!(res instanceof Error)) {
+            await res.arrayBuffer().catch(() => { });
+            if (res.ok) return;
+        }
+        // A refusal stays one; a lost connection, a rate limit or a server error may pass
+        const passing = res instanceof Error || res.status === 408 || res.status === 429 || res.status >= 500;
+        // without the URL, which anyone could upload with
+        if (!passing || attempt === 6) throw new Error(res instanceof Error ? `Upload failed: ${res.message}` : `Upload failed: HTTP ${res.status}`);
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
+    }
 }

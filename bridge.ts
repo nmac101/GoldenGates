@@ -1321,10 +1321,15 @@ const isFluxer = (req: any) => typeof req?.url === "string" && (
 
 let groupDmLimit = 50;
 let messageLength = 2000, premiumMessageLength = 4000;
+let fileSize = 25 * 1024 * 1024, premiumFileSize = 500 * 1024 * 1024;
 
 /** The message length limit of a chat: Fluxer's in a Fluxer chat (the selected one when no channel is given), else Discord's */
 export const maxMessageLength = (discordLimit: number, channelId = SelectedChannelStore.getChannelId()) =>
     isFluxerChat(channelId) ? plutonium ? premiumMessageLength : messageLength : discordLimit;
+
+/** Fluxer's file size limit in a Fluxer chat or community (the selected chat when none is given), else undefined */
+export const fluxerFileSize = (id = SelectedChannelStore.getChannelId()) =>
+    isFluxerChat(id) ? plutonium ? premiumFileSize : fileSize : undefined;
 
 export const isFluxerChat = (channelId: string) => gateOpen && ids.has(channelId);
 
@@ -1658,12 +1663,67 @@ async function oauthAuthorize(method: string, query: any, body: any) {
     };
 }
 
-// Discord uploads a file to cloud storage first and then names it in the message. Fluxer takes files as parts of the
-// message itself, so the "upload" only sets the file aside and the message request carries it.
-// shortcut: no upload progress, and the whole file crosses to the main process in one piece; switch to Fluxer's
-// upload URLs (docs: Attachment uploads) if large files or voice messages matter
+// Discord uploads a file to cloud storage first and then names it in the message. Fluxer does the same, in parts for a
+// large file, but its upload URLs only work from the main process. So Discord is given an address of ours for each file.
+// An instance with upload URLs turned off gives no plan: there the file is set aside and the message request carries it.
 const UPLOAD = "https://golden-gates.invalid/";
-const uploads = new Map<string, File>();
+interface Upload {
+    channelId: string;
+    file?: File;
+    plan?: { upload_filename: string; file_size: number; content_type: string; upload_url?: string; upload_id?: string; part_size?: number; parts?: { upload_url: string; }[]; };
+    completed?: boolean;
+}
+const uploads = new Map<string, Upload>();
+
+/** A request about uploads, sent again when Fluxer's rate limit (10 per 10 seconds in a channel) refuses it */
+async function uploadRequest(channelId: string, action: "" | "/complete" | "/abort", body: object) {
+    for (let attempt = 1; ; attempt++) {
+        const { status, text } = await Native.request(token, "POST", `/channels/${channelId}/attachments${action}`, JSON.stringify(body));
+        let data: any = null;
+        try {
+            data = text ? JSON.parse(text) : null;
+        } catch { }
+        if (status !== 429 || attempt === 5) return { ok: status >= 200 && status < 300, status, headers: {}, body: data, text };
+        await new Promise(resolve => setTimeout(resolve, (Number(data?.retry_after) || 1) * 1000));
+    }
+}
+
+async function uploadFile(key: string, { body: file, signal, onRequestProgress }: any) {
+    const upload = uploads.get(key);
+    if (!upload || !file) throw new Error("Unknown upload");
+    const { plan } = upload;
+    if (!plan) return void (upload.file = file);
+
+    const parts = plan.parts ?? [{ upload_url: plan.upload_url! }];
+    const partSize = plan.part_size ?? file.size;
+    let next = 0, loaded = 0;
+    const work = async () => {
+        while (next < parts.length) {
+            if (signal?.aborted) throw new Error("Upload cancelled");
+            const i = next++;
+            const part: Blob = file.slice(i * partSize, (i + 1) * partSize);
+            await Native.uploadPart(parts[i].upload_url, plan.content_type, new Uint8Array(await part.arrayBuffer()));
+            onRequestProgress?.({ loaded: loaded += part.size, total: file.size });
+        }
+    };
+    try {
+        await Promise.all([work(), work(), work(), work()]);
+    } catch (cause) {
+        next = parts.length;
+        dropUpload(key);
+        // Discord starts over by itself when an error's text mentions the network, but the upload is gone by then
+        throw new Error("Could not upload the file to Fluxer", { cause });
+    }
+}
+
+function dropUpload(key: string) {
+    const upload = uploads.get(key);
+    uploads.delete(key);
+    if (upload?.plan?.upload_id && !upload.completed) {
+        const { upload_filename, upload_id } = upload.plan;
+        uploadRequest(upload.channelId, "/abort", { uploads: [{ upload_filename, upload_id }] }).catch(() => { });
+    }
+}
 
 // Community objects that need Discord's extra fields, by the path they come from
 const RESPONSES: [RegExp, (body: any, path: string) => any][] = [
@@ -1825,33 +1885,57 @@ async function request(method: string, req: any, callback?: (res: any) => void) 
     }
 
     // Discord asks where to upload each file. It is told a place that the `put` wrapper below answers.
-    if (method === "post" && /^\/channels\/\d+\/attachments$/.test(path)) {
-        const attachments = (body?.files ?? []).map((f: any) => {
+    const uploadsTo = method === "post" && path.match(/^\/channels\/(\d+)\/attachments$/)?.[1];
+    if (uploadsTo) {
+        const planned = await uploadRequest(uploadsTo, "", {
+            attachments: (body?.files ?? []).map((f: any, id: number) => ({ id, filename: f.filename, file_size: f.file_size, content_type: f.original_content_type || "application/octet-stream" }))
+        });
+        if (!planned.ok && planned.body?.code !== "FEATURE_TEMPORARILY_DISABLED") return settle(req, callback, { ...planned, body: discordError(planned.body) });
+        const attachments = (body?.files ?? []).map((f: any, i: number) => {
             const key = crypto.randomUUID();
+            uploads.set(key, { channelId: uploadsTo, plan: planned.ok ? planned.body.attachments[i] : undefined });
             return { id: f.id, upload_url: UPLOAD + key, upload_filename: key };
         });
         return settle(req, callback, { ok: true, status: 200, headers: {}, body: { attachments }, text: "" });
     }
 
-    // A message that names set-aside files takes them along as multipart parts
+    // A message that names uploads gets Fluxer's names for them; files that were set aside go along as multipart parts
     const files: { field: string; name: string; type: string; bytes: Uint8Array; }[] = [];
     const sent: string[] = [];
     const takeFiles = async (holder: any) => {
         if (!Array.isArray(holder?.attachments)) return holder;
         const attachments = [...holder.attachments];
         for (const [i, a] of attachments.entries()) {
-            const file = uploads.get(a.uploaded_filename);
-            if (!file) continue;
+            const upload = uploads.get(a.uploaded_filename);
+            if (!upload) continue;
             sent.push(a.uploaded_filename);
-            files.push({ field: `files[${a.id}]`, name: a.filename, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) });
             // Discord marks a spoiler with is_spoiler (or a SPOILER_ file name), Fluxer with flag 8 (IS_SPOILER)
-            attachments[i] = { id: a.id, filename: a.filename, description: a.description, content_type: file.type || undefined, flags: a.is_spoiler || a.filename?.startsWith("SPOILER_") ? 8 : undefined };
+            const flags = a.is_spoiler || a.filename?.startsWith("SPOILER_") ? 8 : undefined;
+            const { file, plan } = upload;
+            if (plan) {
+                attachments[i] = { id: a.id, filename: a.filename, description: a.description, flags, upload_filename: plan.upload_filename, file_size: plan.file_size, content_type: plan.content_type };
+                continue;
+            }
+            if (!file) continue;
+            files.push({ field: `files[${a.id}]`, name: a.filename, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) });
+            attachments[i] = { id: a.id, filename: a.filename, description: a.description, content_type: file.type || undefined, flags };
         }
         return { ...holder, attachments };
     };
     body = await takeFiles(body);
     // A new forum post carries its first message, and that message its files
     if (body?.message) body = { ...body, message: await takeFiles(body.message) };
+
+    // Files uploaded in parts are put together, in one request for the whole message because of the rate limit
+    const inParts = sent.map(key => uploads.get(key)!).filter(u => u.plan?.upload_id && !u.completed);
+    if (inParts.length) {
+        const done = await uploadRequest(inParts[0].channelId, "/complete", {
+            uploads: inParts.map(({ plan }) => ({ upload_filename: plan!.upload_filename, upload_id: plan!.upload_id }))
+        });
+        if (!done.ok) return settle(req, callback, { ...done, body: discordError(done.body) });
+        // not again when the message itself fails and is retried
+        for (const u of inParts) u.completed = true;
+    }
 
     // Discord lists mutual friends on their own, Fluxer in the profile
     const mutualOf = method === "get" && path.match(/^\/users\/(\d+)\/relationships$/)?.[1];
@@ -1933,10 +2017,10 @@ function patchDiscord() {
             // The upload itself, and its cancellation when the file is removed before sending
             const upload = typeof r.url === "string" && r.url.split("/").pop();
             if (method === "put" && r.url.startsWith?.(UPLOAD)) {
-                uploads.set(upload, r.body);
-                return Promise.resolve().then(() => settle(r, callback, { ok: true, status: 200, headers: {}, body: null, text: "" }));
+                return uploadFile(upload, r).then(() => settle(r, callback, { ok: true, status: 200, headers: {}, body: null, text: "" }));
             }
-            if (method === "del" && uploads.delete(upload)) {
+            if (method === "del" && uploads.has(upload)) {
+                dropUpload(upload);
                 return Promise.resolve().then(() => settle(r, callback, { ok: true, status: 204, headers: {}, body: null, text: "" }));
             }
             // Discord escapes the "@me" in this address
@@ -2776,7 +2860,7 @@ export async function start(instance: string, userToken: string) {
         const endpoints = await Native.discover(instance);
         ({ media, staticCdn } = endpoints);
         inviteHost = URL.parse(endpoints.invite)?.host ?? "";
-        ({ groupDmLimit, messageLength, premiumMessageLength } = endpoints);
+        ({ groupDmLimit, messageLength, premiumMessageLength, fileSize, premiumFileSize } = endpoints);
         webHost = URL.parse(endpoints.webapp)?.host ?? "";
         webHosts = [webHost, URL.parse(endpoints.webClient)?.host ?? ""].filter(Boolean);
 

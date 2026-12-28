@@ -40,6 +40,7 @@ This list is what the code handles. It has not been run against a live Discord a
 - Fluxer invites: fluxer.gg links get Discord's invite card and open its invite dialog, and invites made for a Fluxer community link to fluxer.gg
 - Message and channel links: copying one in a Fluxer chat gives a link to Fluxer's web app, and Fluxer links (fluxer.com and web.fluxer.app) show and open like Discord's own: a channel/message pill that jumps to the message
 - Fluxer bot install links (fluxer.com/oauth2/authorize?...) open Discord's "add app" dialog, listing the Fluxer communities you can add bots to
+- File size: in a Fluxer chat, files can be as large as the instance allows (25 MB, or 500 MB with Plutonium, on Fluxer), whatever Discord allows you; they are uploaded in parts, with Discord's progress bar
 - Forwarding between platforms: neither can point at the other's messages, so a forward to the other platform is sent as a new message, the text quoted under a "Forwarded from" line and the files uploaded again
 - Emoji and stickers across platforms, the way FakeNitro does it: in a Fluxer chat, Discord ones (and other Fluxer communities' ones without Plutonium) go as links to their image; in a Discord chat, Fluxer ones are uploaded as images, since a link would name their Fluxer ID. With FakeNitro on, its settings decide whether, at what size and with which link style
 - Favorite GIFs mirrored between both platforms: adding or removing one on either side does the same on the other, and both list them in the same order (on the first mirroring, Fluxer's come first). Fluxer attachments can't go to Discord; the picker shows them anyway, and starring one in Discord makes it a favorite on Fluxer. A Discord favorite hosted on Discord's CDN gets a copy in Fluxer's saved media, so the Fluxer app sends a Fluxer link instead of an expiring Discord one. That copy is the favorite on Fluxer, one item there: deleting it on Fluxer removes the favorite on Discord, and removing the favorite on Discord deletes the copy. A favorite sent in a chat of the platform that lacks it is uploaded there as a GIF file, with Discord's upload progress; video favorites are turned into GIFs with the system's `ffmpeg`
@@ -59,7 +60,6 @@ This list is what the code handles. It has not been run against a live Discord a
 - In calls: the sound of your own screen share, stream previews, Discord's volume sliders, output device and push-to-talk, and joining a call that was started as peer-to-peer
 - Calls on a self-hosted instance whose voice servers are on another domain than the instance
 - Using a community's stickers outside that community (Discord's client asks for Nitro there)
-- An upload progress bar: a file is sent together with its message
 - In communities: anything Discord has but Fluxer doesn't (events, onboarding, boosts, ...)
 
 ## Mixed server list
