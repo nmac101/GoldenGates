@@ -77,8 +77,14 @@ const attachment = (a: any) => {
 // Fluxer sizes some YouTube players 4:3 over a 16:9 thumbnail, which leaves an empty strip below it; Discord gives both one size
 const player = ({ video, thumbnail: t }: any) =>
     t?.width && t.height && /^https:\/\/www\.youtube(-nocookie)?\.com\/embed\//.test(video.url) ? { ...video, width: t.width, height: t.height } : video;
+// Fluxer marks a favorite sent as a link with #favourite. Discord adds its resizing after that, which makes the mark part
+// of the signature, and Fluxer refuses the image
+const unmarked = (media: any) => {
+    const strip = (url: any) => typeof url === "string" ? url.replace(/#.*/, "") : url;
+    return { ...media, ...("url" in media && { url: strip(media.url) }), ...("proxy_url" in media && { proxy_url: strip(media.proxy_url) }) };
+};
 const embed = (e: any) => ({
-    ...unscanned(e), ...(e?.image && { image: animated(e.image) }), ...(e?.thumbnail && { thumbnail: animated(e.thumbnail) }), ...(e?.video && { video: player(e) })
+    ...unscanned(e), ...(e?.image && { image: animated(unmarked(e.image)) }), ...(e?.thumbnail && { thumbnail: animated(unmarked(e.thumbnail)) }), ...(e?.video && { video: unmarked(player(e)) })
 });
 
 export const message = (m: any): any => m && {

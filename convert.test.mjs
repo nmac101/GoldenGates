@@ -38,6 +38,14 @@ test("a YouTube player takes its thumbnail's size, other videos keep theirs", ()
     assert.deepEqual(m.embeds.map(e => e.video.width + "x" + e.video.height), ["1280x720", "480x360", "480x360"]);
 });
 
+test("a favorite sent as a link loses Fluxer's #favourite mark, which would end up in the image's signature", () => {
+    const url = "https://fluxerusercontent.com/attachments/1/2/a.gif?ex=1&is=1&hm=ab", marked = { url: url + "#favourite", proxy_url: url + "#favourite" };
+    const [m] = shape([{ id: "5", author: { id: "2" }, attachments: [], embeds: [{ image: { ...marked, flags: 32 }, thumbnail: marked, video: marked }] }]);
+    const [e] = m.embeds;
+    assert.deepEqual(e.image, { url, proxy_url: url + "&animated=true", flags: 32 });
+    assert.deepEqual([e.thumbnail, e.video], [{ url, proxy_url: url }, { url, proxy_url: url }]);
+});
+
 test("fix swaps the Fluxer account for the Discord one and records every Fluxer ID", () => {
     const out = fix({
         id: "400000000000000004", channel_id: "500000000000000005", nonce: "600000000000000006",
