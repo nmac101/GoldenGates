@@ -13,7 +13,7 @@ import { copyWithToast } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, Menu, React, TextInput, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, isFluxerMedia, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
 import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
@@ -490,6 +490,19 @@ export default definePlugin({
             }
         },
         {
+            // Links to Fluxer's files expire after a day. Discord fetches a chat again when it's opened with expired links in
+            // it, but looks at embeds only when they're on its own hosts, and never at forwarded messages
+            find: ".ATTACHMENTS_REFRESH_URLS,body:{attachment_urls:",
+            replacement: [{
+                match: /!(\i\((\i)\))(?=\|\|\2\.pathname\.startsWith\("\/external\/"\))/,
+                replace: "!($1||$self.isFluxerMedia($2.href))"
+            }, {
+                // not for messages MessageLogger kept after they were deleted: fetching the chat again loses them
+                match: /(?<=\.attachments\.some\((\i)\))\|\|(\i)\.embeds\.some\((\i)\)/,
+                replace: "||!$2.deleted&&($2.embeds.some($3)||$2.messageSnapshots?.some(s=>s.message.attachments.some($1)||s.message.embeds.some($3)))"
+            }]
+        },
+        {
             // Favoriting and unfavoriting a GIF
             find: "GIF_UNFAVORITED,{total_num_favorited",
             replacement: [{
@@ -724,6 +737,7 @@ export default definePlugin({
     withFluxerGifs,
     unfavoriteGif,
     gifKey,
+    isFluxerMedia,
     favoriteGif,
     favoritesTab,
     favoritesPanel,
