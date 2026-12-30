@@ -4,7 +4,7 @@
 # make test    run the conversion and ID scanner tests
 
 # pinned to the version Equicord asks for: a newer one refuses to build until dependencies are reinstalled
-PNPM   := $(shell command -v pnpm || echo "npx -y pnpm@12.18.0")
+PNPM   := $(shell command -v pnpm || echo "npx -y pnpm@12.31.0")
 PLUGIN := Equicord/src/userplugins/goldenGates
 # -location picks the install, so the installer doesn't ask
 DISCORD ?= $(HOME)/.config/discord

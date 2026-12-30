@@ -2471,6 +2471,20 @@ async function sendFiles(channelId: string, files: File[], reply: boolean, conte
     await sendMessage(channelId, { content }, false, { ...extra, ...(pending && MessageActions.getSendMessageOptionsForReply(pending)), attachmentsToUpload: mine });
 }
 
+/** Sends text the way Discord sends a GIF's link: as a reply to the message being replied to, if any. */
+async function sendLink(channelId: string, content: string) {
+    const pending = PendingReplyStore.getPendingReply(channelId);
+    await sendMessage(channelId, { content }, false, pending ? MessageActions.getSendMessageOptionsForReply(pending) as any : {});
+    if (pending) FluxDispatcher.dispatch({ type: "DELETE_PENDING_REPLY", channelId });
+}
+
+/** The link to a copy as Fluxer's own client sends it: signed again, and marked as a favorite */
+async function copyLink(url: string) {
+    const { refreshed_urls } = await favoritesRequest("POST", "/attachments/refresh-urls", { attachment_urls: [url] });
+    if (!refreshed_urls?.[0]?.refreshed) throw new Error("Fluxer no longer has the file");
+    return `${refreshed_urls[0].refreshed}#favourite`;
+}
+
 /** Returns true when it takes care of sending the GIF the picker gave it. */
 export function sendGifAcross(item: { url?: string; }) {
     const channelId = SelectedChannelStore.getChannelId();
@@ -2485,6 +2499,8 @@ export function sendGifAcross(item: { url?: string; }) {
     if (!src) return false;
 
     (async () => {
+        const copy = toFluxer && stored.hosted?.[item.url!];
+        if (copy) return await sendLink(channelId, await copyLink(copy.url));
         // A video favorite goes as the GIF provider's own GIF when Fluxer has one, else it is converted
         const { bytes, type } = await Native.downloadGif((!toFluxer && fluxerFavorite?.gifSrc) || src);
         const base = (new URL(src).pathname.split("/").pop() ?? "").replace(/\.[^.]*$/, "").replace(/[^\w.-]+/g, "_") || "gif";
@@ -2587,34 +2603,35 @@ export async function deleteFavorite(id: string) {
     favoritesChanged();
 }
 
-/** Whether it is the copy a favorite GIF hosted on Discord has on Fluxer */
-export const isGifCopy = (id: string) => Object.values(stored.hosted ?? {}).some(h => h.meme === id);
+/** The Discord address of the favorite GIF this Fluxer favorite is the copy of, if it is one */
+const gifOfCopy = (id: string) => Object.entries(stored.hosted ?? {}).find(([, h]) => h.meme === id)?.[0];
+export const isGifCopy = (id: string) => gifOfCopy(id) != null;
 
 /**
  * Sends a favorite. A GIF provider's GIF or a link goes as its address. A file on Fluxer is attached by Fluxer in a
- * Fluxer chat, and uploaded under its own name in a Discord chat, which must not get Fluxer's address.
+ * Fluxer chat, and uploaded under its own name in a Discord chat, which must not get Fluxer's address. The copy of a
+ * favorite GIF hosted on Discord goes as a link to the one of the chat's platform.
  */
 export async function sendFavorite(channelId: string, f: Favorite) {
     try {
         const toFluxer = ids.has(channelId);
+        const original = gifOfCopy(f.id);
+        if (original) return await sendLink(channelId, toFluxer ? await copyLink(f.url) : original);
         const isLink = !!f.source.provider || !isFluxerMedia(f.url) || toFluxer && f.kind === "link";
         if (!toFluxer && !isLink) {
             const { bytes, type } = await Native.downloadFile(f.url);
             return await sendFiles(channelId, [new File([bytes as Uint8Array<ArrayBuffer>], favoriteFile(f), { type: f.content_type ?? type })], true, "", {}, f.alt_text ?? undefined);
         }
+        if (isLink) return await sendLink(channelId, f.source.provider && f.source.url || f.url);
         const pending = PendingReplyStore.getPendingReply(channelId);
         const reply: any = pending && MessageActions.getSendMessageOptionsForReply(pending);
-        if (isLink) {
-            await sendMessage(channelId, { content: f.source.provider && f.source.url || f.url }, false, reply ?? {});
-        } else {
-            await RestAPI.post({
-                url: `/channels/${channelId}/messages`,
-                body: {
-                    favorite_item_id: f.id, message_reference: reply?.messageReference,
-                    allowed_mentions: reply?.allowedMentions && { parse: reply.allowedMentions.parse, replied_user: reply.allowedMentions.repliedUser }
-                }
-            });
-        }
+        await RestAPI.post({
+            url: `/channels/${channelId}/messages`,
+            body: {
+                favorite_item_id: f.id, message_reference: reply?.messageReference,
+                allowed_mentions: reply?.allowedMentions && { parse: reply.allowedMentions.parse, replied_user: reply.allowedMentions.repliedUser }
+            }
+        });
         if (pending) FluxDispatcher.dispatch({ type: "DELETE_PENDING_REPLY", channelId });
     } catch (e: any) {
         logger.error("Could not send the favorite", e);
