@@ -38,6 +38,10 @@ const StarIcon = ({ width = 20, height = 20, className }: { width?: number | str
     </svg>
 );
 
+/** The icon of an attachment link's pill: a star for a Fluxer favorite, as in Fluxer's client */
+const LinkStar = ({ className }: { className?: string; }) => <StarIcon width={16} height={16} className={className} />;
+export const linkIcon = (url: string, icon: React.ComponentType<any>) => isFluxerMedia(url) ? LinkStar : icon;
+
 const PlayIcon = () => <svg viewBox="0 0 24 24" width={12} height={12} aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z" /></svg>;
 const AudioIcon = ({ width = 20, height = 20 }: { width?: number; height?: number; }) => (
     <svg viewBox="0 0 24 24" width={width} height={height} aria-hidden="true">

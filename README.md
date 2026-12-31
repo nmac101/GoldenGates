@@ -39,6 +39,7 @@ This list is what the code handles. It has not been run against a live Discord a
 - Message length: in a Fluxer chat, the chat bar, character counter and "message too long" check use the instance's limit (2000, or 4000 with Plutonium, on Fluxer by default)
 - Fluxer invites: fluxer.gg links get Discord's invite card and open its invite dialog, and invites made for a Fluxer community link to fluxer.gg
 - Message and channel links: copying one in a Fluxer chat gives a link to Fluxer's web app, and Fluxer links (fluxer.com and web.fluxer.app) show and open like Discord's own: a channel/message pill that jumps to the message
+- Favorites sent as a link: only the image or video shows when the link is the whole message; next to other text, the link is a pill with a star and the file name
 - Fluxer bot install links (fluxer.com/oauth2/authorize?...) open Discord's "add app" dialog, listing the Fluxer communities you can add bots to
 - File size: in a Fluxer chat, files can be as large as the instance allows (25 MB, or 500 MB with Plutonium, on Fluxer), whatever Discord allows you; they are uploaded in parts, with Discord's progress bar
 - Forwarding between platforms: neither can point at the other's messages, so a forward to the other platform is sent as a new message, the text quoted under a "Forwarded from" line and the files uploaded again

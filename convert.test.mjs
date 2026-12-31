@@ -13,7 +13,7 @@ registerHooks({
         }
     }
 });
-const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, splitStatus, withoutTwins, withCopies, fluxerSide, tenorFavorite, favoriteFile, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
+const { FLUXER_FOLDER_BASE: B, channelMoves, linkChannelBody, discordError, guildSettings, findEmojis, replaceEmojis, favoriteGifs, mirrorGifs, filterFavorites, splitStatus, withoutTwins, withCopies, fluxerSide, tenorFavorite, favoriteFile, favoriteLink, extension, mediaName, parseTags, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix, getField, getFields, getVarint, guild, mergeFromFluxer, sameFolders, toFluxerFolders, memberListId, presence, fluxerPresence, setField, shape, searchQuery, searchResult, subscription } = await import("./convert.ts");
 const { ids, leaks, leaksJson } = await import("./scan.ts");
 
 const SELF = "100000000000000001";
@@ -523,4 +523,13 @@ test("a Tenor favorite goes to Fluxer as a provider item, other links don't", ()
     });
     assert.equal(tenorFavorite("https://klipy.com/gifs/cat", g), undefined);
     assert.equal(tenorFavorite("https://tenor.com/view/%E0%A4%A", g), undefined);
+});
+
+test("a favorite's link is found at the start of a text, with its file name", () => {
+    const link = "https://fluxerusercontent.com/attachments/1/2/wave%20cat.gif?ex=1&hm=ab#favourite";
+    const found = text => { const m = favoriteLink(text); return m && [m[0], m[1]]; };
+    assert.deepEqual(found(link + " look, at this"), [link, "wave cat.gif"]);
+    assert.deepEqual(found(link + ")"), [link, "wave cat.gif"]);
+    assert.deepEqual(found("https://a.b/attachments/1/2/100%.gif#favourite"), ["https://a.b/attachments/1/2/100%.gif#favourite", "100%.gif"]);
+    for (const other of ["look " + link, link + "s", link.replace("#favourite", ""), "https://a.b/#favourite"]) assert.equal(found(other), null);
 });

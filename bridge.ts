@@ -15,7 +15,7 @@ import { findByCodeLazy, findByPropsLazy, findStoreLazy } from "@webpack";
 import { applyPalette, GIFEncoder, quantize } from "gifenc";
 import { Alerts, ChannelActions, ChannelStore, ComponentDispatch, DraftType, FluxDispatcher, GuildMemberCountStore, GuildStore, GuildMemberStore, IconUtils, MediaEngineStore, NavigationRouter, PrivateChannelSortStore, MessageActions, OAuth2AuthorizeModal, openUserProfileModal, PermissionsBits, PermissionStore, PresenceStore, React, MessageStore, PendingReplyStore, RestAPI, RTCConnectionStore, SelectedChannelStore, SelfPresenceStore, SoundboardStore, StickersStore, UploadAttachmentStore, UploadHandler, UploadManager, UserGuildSettingsStore, UserSettingsActionCreators, UserSettingsProtoStore, UserStore } from "@webpack/common";
 
-import { withoutTwins, withCopies, fluxerSide, tenorFavorite, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, games, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
+import { withoutTwins, withCopies, fluxerSide, tenorFavorite, channelMoves, discordError, emoji, entriesOf, FavoriteGif, guildSettings, replaceEmojis, favoriteGifs, favoriteLink, mirrorGifs, orderGifs, setFavoriteGifs, withoutFavoriteGif, fix as convert, FluxerFolder, getField, guild, LayoutEntry, mergeFromFluxer, sameFolders, toFluxerFolders, games, guildChannel, guildProperties, linkChannelBody, member, searchQuery, searchResult, memberListId, message, Favorite, favoriteFile, presence, fluxerPresence, rawPresence, role, setField, shape, sticker, STORE_CHANNEL, subscription } from "./convert";
 import { fluxerSockets, flush, ready } from "./guard";
 import { ids, latin1, leaks, leaksJson } from "./scan";
 import { connectVoice, voiceUrl } from "./voice";
@@ -2484,6 +2484,15 @@ async function copyLink(url: string) {
     if (!refreshed_urls?.[0]?.refreshed) throw new Error("Fluxer no longer has the file");
     return `${refreshed_urls[0].refreshed}#favourite`;
 }
+
+/** Discord's rule for attachment links, which it shows as a pill with the file name: a favorite's link on Fluxer counts too */
+export function matchAttachmentLink(regex: RegExp, text: string) {
+    const m = favoriteLink(text);
+    return m && isAttachment(m[0]) && isFluxerMedia(m[0]) ? m : regex.exec(text);
+}
+
+/** The address a click on such a pill opens, signed again as the one in the message may have expired */
+export const openableLink = (url: string) => copyLink(url.replace(/#.*/, "")).catch(() => url);
 
 /** Returns true when it takes care of sending the GIF the picker gave it. */
 export function sendGifAcross(item: { url?: string; }) {

@@ -13,9 +13,9 @@ import { copyWithToast } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher, Menu, React, TextInput, Tooltip, UserStore } from "@webpack/common";
 
-import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, isFluxerMedia, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchMessageLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
+import { displayAuthor, favoriteGif, fluxerBanner, fluxerVideo, fluxerProfileTabs, editFluxerProfile, editingFluxerProfile, fluxerProfileId, setEditedProfile, isFluxerSelf, popoutViewer, fluxerAuthor, fluxerAuthorResult, fluxerAvatarHook, fluxerInviteCode, gifKey, gifSnapshot, groupDmLimitFor, inFluxer, inFluxerCall, isFluxerChat, isFluxerMedia, maxMessageLength, fluxerFileSize, recipientsFor, inviteHostFor, notesChannelId, channelLink, isLinkChannel, openFluxerLink, openLinkChannel, matchAttachmentLink, matchMessageLink, openableLink, withFluxerCall, withPlutonium, onDiscordReady, onDiscordSettings, onPreEdit, onPreSend, saveFolders, sendGifAcross, start, roleIconUrl, stickerUrl, stop, subscribeGifs, unfavoriteGif, withFluxerGifs } from "./bridge";
 import { interceptor, relayedFrom } from "./bifrost";
-import { favoritesButton, favoritesPanel, favoritesTab, messageMenu } from "./media";
+import { favoritesButton, favoritesPanel, favoritesTab, linkIcon, messageMenu } from "./media";
 import { ids, leaksJson } from "./scan";
 
 const settings = definePluginSettings({
@@ -361,6 +361,23 @@ export default definePlugin({
             }
         },
         {
+            // A favorite's link next to other text: Discord's pill with the file name, as for its own attachments ...
+            find: 'type:"attachmentLink",content:',
+            replacement: {
+                match: /(?<=match:\i=>|let \i=)(\i)\.exec\((\i)\)/g,
+                replace: "$self.matchAttachmentLink($1,$2)"
+            }
+        },
+        {
+            // ... with a star. Discord has two renderers for messages
+            find: 'className:"attachmentLink"',
+            all: true,
+            replacement: {
+                match: /(?<=href:(\i(?:\.attachmentUrl)?),[^{}]{0,90}className:"attachmentLink",children:\[\(0,\i\.jsx\)\()\i\.AttachmentIcon/,
+                replace: "$self.linkIcon($1,$&)"
+            }
+        },
+        {
             // Clicking a link: Fluxer invites, message links and bot install links open in Discord
             find: "trackAnnouncementMessageLinkClicked({",
             replacement: {
@@ -500,6 +517,10 @@ export default definePlugin({
                 // not for messages MessageLogger kept after they were deleted: fetching the chat again loses them
                 match: /(?<=\.attachments\.some\((\i)\))\|\|(\i)\.embeds\.some\((\i)\)/,
                 replace: "||!$2.deleted&&($2.embeds.some($3)||$2.messageSnapshots?.some(s=>s.message.attachments.some($1)||s.message.embeds.some($3)))"
+            }, {
+                // opening an attachment link, which Discord would have its own API sign again
+                match: /(?<=async function\((\i)\)\{)(?=let \i=\i\.\i\.toURLSafe\(\1\);return null!=)/,
+                replace: "if($self.isFluxerMedia($1))return $self.openableLink($1);"
             }]
         },
         {
@@ -733,6 +754,9 @@ export default definePlugin({
     inviteHostFor,
     openFluxerLink,
     matchMessageLink,
+    matchAttachmentLink,
+    openableLink,
+    linkIcon,
     channelLink,
     isLinkChannel,
     openLinkChannel,

@@ -793,5 +793,14 @@ export function withoutTwins<T extends Pick<Favorite, "url" | "stored">>(list: T
 export const parseTags = (s: string) => [...new Set(s.split(",").map(t => t.trim()).filter(Boolean))];
 
 /** The name Fluxer suggests for a file: its title, or its file name without the extension and separators */
+/** Matches a favorite's link at the start of a text, as Fluxer marks them, with its file name as the first group */
+export function favoriteLink(text: string) {
+    const m = /^https?:\/\/[^\s<>?#]+\/([^\s<>?#/]+)(?:\?[^\s<>#]*)?#favourite(?![\w-])/.exec(text);
+    try {
+        if (m) m[1] = decodeURIComponent(m[1]);
+    } catch { } // not encoded properly, shown as it is
+    return m;
+}
+
 export const mediaName = (a: { title?: string; filename?: string; }) =>
     (a.title?.trim() || (a.filename ?? "").replace(/\.[^.]+$/, "").replace(/[-_]/g, " ").trim() || "Media").slice(0, 100);
