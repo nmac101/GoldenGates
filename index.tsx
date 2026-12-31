@@ -503,6 +503,14 @@ export default definePlugin({
             }]
         },
         {
+            // A message that is only a link to a video shows just the video, as in Fluxer's client; Discord does so for images and GIFs
+            find: '"redundant_link"',
+            replacement: {
+                match: /\i\.\i\.has\((\i)\.type\)(?=&&\(0,\i\.\i\)\(\1\)\})/,
+                replace: '($&||$1.type==="video"&&$self.isFluxerMedia($1.video?.proxyURL))'
+            }
+        },
+        {
             // Favoriting and unfavoriting a GIF
             find: "GIF_UNFAVORITED,{total_num_favorited",
             replacement: [{
